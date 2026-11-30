@@ -187,3 +187,12 @@ Docker/WSL2 없이 아래 세 가지로 로컬 개발 환경을 구성했다. �
 ### 알고 남겨 둔 것
 - `redis-atomic` 전략의 대기열 한계 두 가지 (Architecture 10절)
 - 컨슈머의 pending 이벤트 재처리, 이벤트 Stream 길이 제한
+
+---
+
+## 8. 추가 작업 (2026-11-30)
+
+1. [x] 동시 회원가입 중복이 500으로 응답하던 문제 수정(409) — 재현 테스트 추가. 총 138개, 로컬(PostgreSQL·Redis 없음)에서 102개 통과·36개 건너뜀
+2. [x] CI 액션을 Node 24 버전으로 올림 (`checkout@v7`, `setup-java@v6`, `upload-artifact@v7`)
+3. [x] 수동 테스트 프론트엔드 개편 — 라이트/다크 전환, 정원 게이지·필터, 실시간 대기열. 근거는 [디자인 조사](EnrollGate-Design-Research.md). 헤드리스 브라우저로 데스크톱·모바일 동작 확인(백엔드는 H2 데모 데이터)
+- [ ] push 후 CI에서 새 액션 버전과 PostgreSQL 가입 경합 테스트 확인
