@@ -2,7 +2,8 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    # fix/** 브랜치는 main에 반영하기 전에 push만으로 검증한다
+    branches: [main, 'fix/**']
   pull_request:
     branches: [main]
 
@@ -12,6 +13,31 @@ jobs:
     defaults:
       run:
         working-directory: code/backend
+
+    # 기본 테스트는 H2만으로 돌지만, 실제 PostgreSQL(Flyway 스키마)과 Redis(Lua 스크립트, Streams)에서도 검증한다
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: enrollgate_test
+          POSTGRES_USER: enrollgate
+          POSTGRES_PASSWORD: enrollgate
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U enrollgate -d enrollgate_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+      redis:
+        image: redis:7
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
 
     steps:
       - uses: actions/checkout@v4
@@ -25,7 +51,10 @@ jobs:
       - name: Grant execute permission for gradlew
         run: chmod +x gradlew
 
-      - name: Run tests (H2 in-memory DB, no external infra required)
+      - name: Run tests (H2 + PostgreSQL/Redis service containers)
+        env:
+          ENROLLGATE_TEST_POSTGRES_URL: jdbc:postgresql://localhost:5432/enrollgate_test
+          ENROLLGATE_TEST_REDIS: "true"
         run: ./gradlew test --no-daemon
 
       - name: Publish test reports
