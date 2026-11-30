@@ -16,6 +16,7 @@ import com.enrollgate.enrollment.queue.websocket.QueueSessionRegistry;
 import com.enrollgate.user.domain.User;
 import com.enrollgate.user.domain.UserRole;
 import com.enrollgate.user.repository.UserRepository;
+import com.enrollgate.user.service.AuthService;
 import java.io.IOException;
 import java.sql.Timestamp;
 import java.time.LocalDateTime;
@@ -30,6 +31,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Supplier;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -40,6 +42,8 @@ import org.springframework.web.socket.WebSocketSession;
 /**
  * 좌석 반납/승격 경로의 동시성·정합성 시나리오. 어떤 순서로 요청이 겹쳐도 다음 불변식이 유지되어야 한다:
  * <b>정원 카운터 = ENROLLED 신청 수 + 확정 대기(NOTIFIED) 수 ≤ 정원</b>.
+ *
+ * <p>같은 값으로 동시에 가입하는 경합도 함께 검증한다(유니크 제약 위반의 동작은 DB마다 달라 같은 환경에서 돌린다).
  *
  * <p>같은 시나리오를 환경별 하위 클래스(H2, 실제 PostgreSQL, Redis 원자 연산 전략)에서 반복 실행한다.
  * 실제 PostgreSQL의 FK 제약을 만족해야 하므로 사용자도 실제 행으로 만든다.
@@ -67,12 +71,19 @@ abstract class EnrollmentRaceScenarios {
     @Autowired
     protected JdbcTemplate jdbc;
 
+    @Autowired
+    private AuthService authService;
+
     /** 전략별 외부 상태(Redis 카운터 등)를 초기화하는 훅. */
     protected void onCourseCreated(Long courseId) {
     }
 
+    private static String uniqueKey() {
+        return UUID.randomUUID().toString().replace("-", "").substring(0, 20);
+    }
+
     protected Long newUser() {
-        String key = UUID.randomUUID().toString().replace("-", "").substring(0, 20);
+        String key = uniqueKey();
         return userRepository.save(User.builder()
                 .email(key + "@race.test")
                 .passwordHash("unused")
@@ -340,6 +351,28 @@ abstract class EnrollmentRaceScenarios {
         enrollmentService.cancel(first, enrollmentId);
 
         assertThat(received).singleElement().asString().contains("YOUR_TURN").endsWith(" NOTIFIED");
+    }
+
+    @Test
+    void concurrentSignupWithSameEmail_createsOneAccount() throws Exception {
+        String key = uniqueKey();
+        AtomicInteger sequence = new AtomicInteger();
+
+        List<String> results = race(Collections.nCopies(6, () -> authService.signup(
+                key + "@race.test", "password123", "학생", key + "-" + sequence.incrementAndGet())));
+
+        assertThat(results).containsOnlyOnce("OK").containsOnly("OK", "DuplicateEmailException");
+    }
+
+    @Test
+    void concurrentSignupWithSameStudentNumber_createsOneAccount() throws Exception {
+        String key = uniqueKey();
+        AtomicInteger sequence = new AtomicInteger();
+
+        List<String> results = race(Collections.nCopies(6, () -> authService.signup(
+                key + "-" + sequence.incrementAndGet() + "@race.test", "password123", "학생", key)));
+
+        assertThat(results).containsOnlyOnce("OK").containsOnly("OK", "DuplicateStudentNumberException");
     }
 
     @Test
