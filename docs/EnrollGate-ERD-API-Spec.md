@@ -70,7 +70,7 @@ erDiagram
     }
 ```
 
-> `WAITING_QUEUE` 테이블은 **감사 로그/이력용**입니다. 실시간 순번 관리는 Redis Sorted Set(`queue:{courseId}`, score = 진입 timestamp)이 담당하고, DB에는 진입/알림/확정/만료 시점만 기록합니다.
+> `WAITING_QUEUE` 테이블이 대기열 저장소이자 이력입니다. 대기 순서는 `id` 오름차순입니다. 설계 초안의 Redis Sorted Set 방식은 구현하지 않았습니다.
 
 ---
 
@@ -89,7 +89,7 @@ erDiagram
 ```
 WAITING → NOTIFIED → CONFIRMED (성공)
                    → EXPIRED   (시간 내 미확정, 다음 순번에게 이전)
-WAITING → CANCELLED (학생이 자진 이탈)
+WAITING / NOTIFIED → CANCELLED (학생이 자진 이탈)
 ```
 
 ### 2.4 인덱스 설계
@@ -98,7 +98,7 @@ WAITING → CANCELLED (학생이 자진 이탈)
 | courses | (semester, department) | 학기별/학과별 과목 조회 |
 | enrollments | (user_id) | 내 신청 내역 조회 |
 | enrollments | (course_id, status) | 과목별 신청자 수 집계 |
-| waiting_queue | (course_id, entered_at) | 대기열 순서 조회 (DB 폴백용) |
+| waiting_queue | (course_id, entered_at) | 과목별 대기열 조회 |
 | waiting_queue | (user_id, course_id) | 중복 대기열 진입 방지 |
 
 ---
@@ -114,7 +114,7 @@ Base URL: `/api/v1`
 |---|---|---|---|
 | POST | `/auth/signup` | 회원가입 | X |
 | POST | `/auth/login` | 로그인, JWT 발급 | X |
-| POST | `/auth/refresh` | 토큰 갱신 | O |
+| POST | `/auth/refresh` | 토큰 갱신 (**미구현**) | O |
 
 ### 3.2 과목 조회
 
@@ -172,7 +172,7 @@ Base URL: `/api/v1`
   "queueStatusUrl": "/api/v1/courses/101/queue/status"
 }
 ```
-> **1단계 구현 노트**: WebSocket이 아직 없어 `websocketUrl` 대신 폴링용 `queueStatusUrl`을 내려준다. `websocketUrl` 필드는 2단계에서 WebSocket 도입 시 추가된다.
+> **구현 노트**: 응답에는 폴링용 `queueStatusUrl`만 담는다. `websocketUrl` 필드는 추가하지 않았으며, 클라이언트는 `/ws/queue/{courseId}?token=`으로 직접 연결한다.
 
 - **이미 신청됨 → 409 Conflict**
 ```json
@@ -209,7 +209,7 @@ Base URL: `/api/v1`
 | Method | Endpoint | 설명 | 인증 | 상태 |
 |---|---|---|---|---|
 | POST | `/admin/courses` | 과목 등록 | Admin | 구현 완료 |
-| PATCH | `/admin/courses/{courseId}` | 정원/정보 수정 (부분 수정, null 필드는 유지) | Admin | 구현 완료 |
+| PATCH | `/admin/courses/{courseId}` | 정원/정보 수정 (부분 수정, null 필드는 유지). 정원을 늘리면 대기자를 먼저 승격 | Admin | 구현 완료 |
 | GET | `/admin/dashboard/stats` | 실시간 신청 현황 (TPS, 대기열 길이 등) | Admin | 미구현 (2단계: 부하테스트/메트릭 계측 이후) |
 | GET | `/admin/bot-detection/logs` | 이상 탐지 로그 조회 (최신 50건) | Admin | 구현 완료 (4단계) |
 
@@ -224,13 +224,24 @@ Base URL: `/api/v1`
 }
 ```
 
-| 에러 코드 | 상황 |
-|---|---|
-| `ALREADY_ENROLLED` | 이미 신청한 과목 재신청 시도 |
-| `ENROLLMENT_PERIOD_CLOSED` | 신청 기간이 아님 |
-| `QUEUE_CONFIRM_EXPIRED` | 확정 시간 초과 |
-| `UNAUTHORIZED` | 인증 실패 |
-| `SUSPICIOUS_ACTIVITY` | 봇 탐지로 인한 차단 |
+| 에러 코드 | HTTP | 상황 |
+|---|---|---|
+| `ALREADY_ENROLLED` | 409 | 이미 신청한 과목 재신청 시도 |
+| `ALREADY_QUEUED` | 409 | 이미 대기 중인 과목에 다시 진입 시도 |
+| `ENROLLMENT_PERIOD_CLOSED` | 409 | 신청 기간이 아님 |
+| `ENROLLMENT_ALREADY_CANCELLED` | 409 | 이미 취소된 신청을 취소 |
+| `QUEUE_CONFIRM_EXPIRED` | 409 | 확정 시간 초과 |
+| `DUPLICATE_EMAIL` / `DUPLICATE_STUDENT_NUMBER` | 409 | 회원가입 중복 |
+| `COURSE_NOT_FOUND` / `ENROLLMENT_NOT_FOUND` / `QUEUE_ENTRY_NOT_FOUND` | 404 | 대상 없음 |
+| `UNAUTHORIZED` | 401 | 인증 실패 |
+| `VALIDATION_ERROR` | 400 | 요청 필드 검증 실패 |
+| `INVALID_REQUEST` | 400 | 요청 형식 오류(깨진 JSON, 타입 불일치 등) |
+| `NOT_FOUND` | 404 | 없는 경로 |
+| `METHOD_NOT_ALLOWED` | 405 | 지원하지 않는 메서드 |
+| `UNSUPPORTED_MEDIA_TYPE` | 415 | 지원하지 않는 Content-Type |
+| `INTERNAL_ERROR` | 500 | 서버 오류 |
+
+> 설계 초안의 `SUSPICIOUS_ACTIVITY`(봇 탐지 차단)는 **미구현**이다. 봇 탐지는 점수를 기록(`FLAGGED`)할 뿐 요청을 막지 않는다.
 
 ---
 

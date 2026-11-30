@@ -26,13 +26,15 @@ Docker/WSL2 없이 아래 세 가지로 로컬 개발 환경을 구성했다. �
 - 대기열 순번(`QueueService.position`) 계산이 `entered_at < 자기_자신의_entered_at`로 비교하다 보니, H2에서 타임스탬프 저장 정밀도 차이로 방금 삽입한 행이 "자기 자신보다 이전"으로 잘못 카운트되는 경계 버그. `id` 기반 비교(`countByCourseIdAndStatusAndIdLessThan`)로 교체해 타임스탬프 정밀도와 무관하게 동작하도록 수정 — 실제 앱을 띄워 재현했기 때문에 발견할 수 있었던 버그다.
 
 > Redis/Postgres는 세션 종료 후에도 백그라운드 프로세스로 남아있지 않을 수 있으니, 다음 세션에서 필요하면 README의 "Docker 없이 로컬에서 띄우기" 명령으로 다시 시작한다.
+>
+> 2026-11-30 확인 시점에는 위 `devtools` 폴더와 k6가 없다. 다시 필요하면 새로 준비한다.
 
 ## 0. 현재 상태 요약
 
 - **1단계 완료**: 단일 서비스, 비관적 락 기반 정원 제어, DB 폴링 수준 대기열(진입/승격/확정/만료 스케줄러), 회원가입·로그인·과목 조회·관리자 과목 등록, 테스트 48개 통과 (동시성 테스트 포함).
 - **2단계 완료**: Redis 원자 연산 전략 추가(설정으로 비관적 락과 전환 가능), k6 A/B 실측, WebSocket 대기열 push. 테스트 59개 통과. 멀티 인스턴스 간 Redis Pub/Sub 동기화만 3단계 이후로 남음.
 - **3단계 완료(논리적 분리)**: Gradle 멀티모듈로 서비스 경계를 컴파일 타임에 강제(`common`/`user-service`/`course-service`/`enrollment-service`/`ai-service`/`app`). 물리적 분리(별도 프로세스/DB, API Gateway)는 범위 밖으로 확정. 테스트 65개 통과.
-- **4단계 완료**: Redis Streams 기반 비동기 봇 탐지 이벤트 파이프라인, 휴리스틱(기본) + Isolation Forest(선택, Python FastAPI 서비스) 이중 스코어러, `GET /admin/bot-detection/logs`. 테스트 137개 통과.
+- **4단계 완료**: Redis Streams 기반 비동기 봇 탐지 이벤트 파이프라인, 휴리스틱(기본) + Isolation Forest(선택, Python FastAPI 서비스) 이중 스코어러, `GET /admin/bot-detection/logs`. 테스트 78개(Redis가 필요한 8개는 Redis가 없으면 건너뜀).
 - **로컬 개발 환경 제약** (2026-07-18 확인, 이후 바뀔 수 있음):
   - Docker 없음 (데몬 자체가 없음) → Testcontainers, docker-compose 실행 불가
   - PostgreSQL/Redis 네이티브 설치 없음 → 테스트는 H2로 대체 실행 중, 실제 앱 실행은 여전히 docker-compose 전제
@@ -52,7 +54,7 @@ Docker/WSL2 없이 아래 세 가지로 로컬 개발 환경을 구성했다. �
 ### 작업 항목 — 전부 완료 (2026-07-24)
 1. [x] k6 설치 및 baseline 시나리오 작성 (`code/backend/k6/enroll-load-test.js`) — 실제 신청 폭주 시나리오로 TPS/응답시간 측정
 2. [x] Redis 원자 연산(Lua Script) 구현 — `scripts/reserve_seat.lua` + `RedisSeatGate`. 기존 비관적 락 전략과 나란히 유지, `enrollment.concurrency-strategy=pessimistic-lock|redis-atomic` 설정으로 런타임 전환 (`EnrollmentReservationStrategy` 인터페이스 + `@ConditionalOnProperty` 택일 빈 2개)
-3. [x] Redis-DB 정합성 동기화 — 신청(증가)은 Redis EVAL 성공 시 단일 원자 `UPDATE`로 즉시 반영. 취소/만료(감소)는 항상 비관적 락 경로만 사용하기로 **의도적으로 범위를 좁힘**(README/코드 주석에 트레이드오프 명시) — 완전한 양방향 동기화는 하지 않음
+3. [x] Redis-DB 정합성 동기화 — 신청(증가)은 Redis EVAL 성공 시 단일 원자 `UPDATE`로 즉시 반영. 취소/만료(감소)는 항상 비관적 락 경로만 사용하기로 **의도적으로 범위를 좁힘**(README/코드 주석에 트레이드오프 명시) — 완전한 양방향 동기화는 하지 않음 → 2026-11-30에 커밋 후 Redis 반납과 DB 조건부 `UPDATE`로 보완(7절)
 4. [x] k6 A/B 부하테스트 실행 — 결과를 README "동시성 제어 전략" 절에 기록. **고경합(정원 5석/동시 150명)에서 Redis가 평균 34% 빠름, 저경합(정원 20석/동시 100명)에서는 오히려 Redis가 느림** — 경합 정도에 따라 유불리가 갈린다는 것이 핵심 결론
 5. [x] WebSocket 대기열 push 구현 — `/ws/queue/{courseId}?token=`, `QueueWebSocketHandler`/`QueueSessionRegistry`/`QueueNotificationService`. 승격 시 `YOUR_TURN`, 만료 시 `EXPIRED`, 순번 변동 시 `POSITION_UPDATE` 브로드캐스트. 기존 폴링 API는 폴백으로 유지
 6. [x] WebSocket 인증 — 브라우저 네이티브 WS API가 커스텀 헤더를 못 보내는 제약 때문에 쿼리 파라미터(`?token=`)로 JWT 전달, `QueueHandshakeInterceptor`가 핸드셰이크 단계에서 검증 (Spring Security는 `/ws/**`를 permitAll로 열어두고 이 인터셉터에 인증을 위임)
@@ -119,7 +121,7 @@ Docker/WSL2 없이 아래 세 가지로 로컬 개발 환경을 구성했다. �
 
 ### 검증
 - 신규 단위/통합 테스트: `HeuristicBotDetectionScorerTest`, `PythonModelBotDetectionScorerTest`(`MockRestServiceServer`), `EnrollEventConsumerTest`, `EnrollEventPublisherTest`(실제 로컬 Redis, 없으면 자동 스킵), `AdminBotDetectionControllerTest`
-- 전체 테스트 137개 통과 (실행 방식에 따라 중복 집계될 수 있으나 실패/에러 0건)
+- 전체 테스트 78개 통과 (이전에 적었던 137개는 중복 집계 오류)
 - 실제 Postgres/Redis/Python(FastAPI+uvicorn) 3개 프로세스를 모두 띄운 상태로 회원가입→로그인→관리자 과목등록→수강신청(정상 UA/봇 의심 UA)→`GET /admin/bot-detection/logs` 전체 플로우 재현. 봇 의심 사용자가 짧은 간격으로 6회 연속 신청 시도 시 `repeatedCount1Min`이 오르며 매번 `suspicionScore≈0.57`, `actionTaken=FLAGGED`로 정확히 탐지됨을 확인
 
 ---
@@ -134,9 +136,9 @@ Docker/WSL2 없이 아래 세 가지로 로컬 개발 환경을 구성했다. �
 5. [x] ~~AWS 배포(ECS/EKS)~~ — **범위 밖으로 확정**. 졸업 전 학습/포트폴리오 목적 프로젝트라 실제 배포 계획이 없음. Dockerfile/CI까지가 5단계의 실질적 완료 기준
 
 ### 검증
-- 로컬 `./gradlew test`로 코드 변경 없음(Dockerfile/compose/CI yaml만 추가)을 확인 — 137개 테스트 전부 통과 유지
+- 로컬 `./gradlew test`로 코드 변경 없음(Dockerfile/compose/CI yaml만 추가)을 확인 — 78개 테스트 통과 유지
 - Docker/`docker build` 자체를 로컬에서 실행할 수 없어(Docker 미설치), Dockerfile 문법과 `docker-compose.yml` 구조는 직접 검토로 확인
-- **실제 GitHub Actions에서 실행해 CI를 검증함** — 1차 push 후 `build-and-test` 잡이 실패했고, 로그를 받아 원인을 찾아 수정한 뒤 로컬에서 재현·검증 완료. 2차 push 후 `build-and-test`(테스트 137개 통과) + `docker-build`(app/ai-model 이미지 빌드 성공) 두 잡 모두 성공(success)으로 완료됨을 실제 Actions 실행 결과로 확인
+- **실제 GitHub Actions에서 실행해 CI를 검증함** — 1차 push 후 `build-and-test` 잡이 실패했고, 로그를 받아 원인을 찾아 수정한 뒤 로컬에서 재현·검증 완료. 2차 push 후 `build-and-test`(테스트 78개, Redis가 필요한 8개는 건너뜀) + `docker-build`(app/ai-model 이미지 빌드 성공) 두 잡 모두 성공(success)으로 완료됨을 실제 Actions 실행 결과로 확인
 
 ### 실제로 겪은 문제와 해결
 - **CI 전용 테스트 실패 (`EnrollEventPublisherTest`)**: 로컬에서는 항상 Redis가 떠 있어 몰랐지만, Redis가 없는 GitHub Actions 러너에서 처음 돌려보니 `EnrollEventPublisherTest`의 4개 테스트가 전부 `RedisConnectionFailureException`으로 실패했다. 원인은 `assumeTrue(reachable, ...)`가 `@BeforeEach`에서 Redis 연결 실패 시 테스트를 스킵시키긴 하지만, **JUnit5는 `@BeforeEach`의 assumption이 실패해도 `@AfterEach`(`tearDown()`)는 여전히 실행한다**는 점을 놓쳤다는 것 — `tearDown()`이 `redisTemplate != null`만 확인하고 무조건 `redisTemplate.delete(...)`를 호출하다 보니, "스킵됐어야 할 테스트"가 tearDown의 Redis 호출 때문에 실패로 둔갑했다. `redisReachable` 플래그를 필드로 저장해 `tearDown()`도 같은 조건으로 가드하도록 수정 — 로컬 Redis를 일부러 내려서 재현 후 수정, 재기동해서 재검증 완료. 같은 패턴을 쓰는 `RedisSeatGateIntegrationTest`는 `tearDown()`이 `courseId != null`(assumeTrue 통과 후에만 할당됨)로 우연히 이미 안전했다
@@ -155,10 +157,33 @@ Docker/WSL2 없이 아래 세 가지로 로컬 개발 환경을 구성했다. �
 - 2단계: Redis 전략 코드 + WebSocket은 먼저 작성 → k6/Redis 설치 여부에 따라 실측 비교는 별도 확인 후 진행 — **완료**
 - 3단계: 순수 리팩토링/구조 변경이라 막히는 지점이 거의 없음(단, 순환 의존/동시성 회귀는 실제로 발생했음) — **완료(논리적 분리)**
 - 4단계: Redis Streams + 휴리스틱/Isolation Forest 이중 스코어러로 완료. 실측 과정에서 HTTP 클라이언트 버그와 모델 학습 데이터 버그를 발견해 수정 — **완료**
-- 5단계: Dockerfile/docker-compose/CI YAML 작성 완료. 실제 GitHub Actions 실행 검증(push)만 사용자 확인 대기 — **코드/설정 작성 완료, 실배포는 범위 밖**
+- 5단계: Dockerfile/docker-compose/CI YAML 작성, 실제 GitHub Actions 실행 검증까지 — **완료, 실배포는 범위 밖**
 
 ## 6. 프로젝트 현황 요약 (2026-07-24)
 
-1~5단계 모두 "코드/설정으로 짤 수 있는 부분"은 완료되었다. 남은 것은 오직 GitHub Actions push를 통한 CI 실행 검증(사용자 확인 필요)뿐이며, 이는 범위 밖으로 확정한 실제 AWS 배포와는 무관한 항목이다. 이번 프로젝트가 처음부터 목표로 삼은 "동시성 제어 실측 비교, MSA 논리적 분리, AI 봇 탐지, CI 자동화"라는 4가지 포트폴리오 스토리는 전부 실제 로컬 인프라(Postgres/Redis/Python)에 붙여 재현 가능한 형태로 검증되었다.
+1~5단계 모두 완료되었고, CI도 2026-07-24에 실제 GitHub Actions 실행으로 확인했다. 이번 프로젝트가 처음부터 목표로 삼은 "동시성 제어 실측 비교, MSA 논리적 분리, AI 봇 탐지, CI 자동화"라는 4가지 포트폴리오 스토리는 전부 실제 로컬 인프라(Postgres/Redis/Python)에 붙여 재현 가능한 형태로 검증되었다.
 
 각 단계 완료 시 이 문서의 체크박스와 README "진행 상황"을 함께 갱신한다.
+
+---
+
+## 7. 점검 및 수정 (2026-11-30)
+
+완료 후 전체를 다시 점검했다. 문제별 원인과 수정은 README "정합성 점검에서 발견해 고친 문제", 설계 근거는 Architecture 10절 참고.
+
+### 완료
+1. [x] 취소·대기열 이탈·만료·확정 경합으로 인한 좌석 이중 반납(정원 초과 판매) 수정
+2. [x] 만료 후 확정 시 롤백, 커밋 전 알림, 정원 증가 시 대기자 미승격 수정
+3. [x] 이벤트 발행 비동기화, Redis·Python 타임아웃, 스케줄러 스레드 분리, 컨슈머 그룹 재생성
+4. [x] WebSocket 재연결 처리, 클라이언트 오류의 4xx 응답
+5. [x] Redis 전략의 좌석 반납과 DB 조건부 `UPDATE`
+6. [x] 회귀 테스트 추가 — H2·단위 회귀 테스트는 수정 전 코드에서 실패하는 것을 확인. 총 130개 중 98개 로컬 통과, 32개는 PostgreSQL·Redis가 필요해 건너뜀
+7. [x] 문서를 실제 구현에 맞춰 정정 (테스트 수, 분산 락·캐싱·Sorted Set 등)
+
+### 남은 확인
+- [ ] PostgreSQL·Redis가 필요한 테스트 32개의 첫 실행 — 로컬에 두 서버가 없어 아직 돌리지 못했다. CI에 서비스 컨테이너를 추가했으므로 push 후 결과를 확인한다
+- [ ] k6 A/B 성능 재측정 (신청 경로 코드가 바뀌었음)
+
+### 알고 남겨 둔 것
+- `redis-atomic` 전략의 대기열 한계 두 가지 (Architecture 10절)
+- 컨슈머의 pending 이벤트 재처리, 이벤트 Stream 길이 제한
