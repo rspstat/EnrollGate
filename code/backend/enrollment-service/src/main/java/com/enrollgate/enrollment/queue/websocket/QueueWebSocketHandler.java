@@ -19,7 +19,7 @@ public class QueueWebSocketHandler extends TextWebSocketHandler {
 
     @Override
     public void afterConnectionClosed(WebSocketSession session, CloseStatus status) {
-        sessionRegistry.unregister(courseId(session), userId(session));
+        sessionRegistry.unregister(courseId(session), userId(session), session);
     }
 
     private Long courseId(WebSocketSession session) {

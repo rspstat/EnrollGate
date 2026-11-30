@@ -89,6 +89,29 @@ class RedisSeatGateIntegrationTest {
     }
 
     @Test
+    void release_doesNotCreateOrGoBelowZero_whenCounterMissingOrEmpty() {
+        redisSeatGate.release(courseId); // 키 없음: 만들지 않는다
+        assertThat(redisTemplate.hasKey("enrollgate:course:" + courseId + ":enrolled-count")).isFalse();
+
+        assertThat(redisSeatGate.tryReserve(courseId, 1, 0)).isTrue();
+        redisSeatGate.release(courseId);
+        redisSeatGate.release(courseId); // 이미 0: 음수가 되지 않는다
+
+        assertThat(redisSeatGate.tryReserve(courseId, 1, 0)).isTrue();
+        assertThat(redisSeatGate.tryReserve(courseId, 1, 0)).isFalse();
+    }
+
+    @Test
+    void occupy_countsOnlyWhenCounterExists() {
+        redisSeatGate.occupy(courseId); // 키 없음: 만들지 않는다
+        assertThat(redisSeatGate.tryReserve(courseId, 2, 0)).isTrue();
+
+        redisSeatGate.occupy(courseId);
+
+        assertThat(redisSeatGate.tryReserve(courseId, 2, 0)).isFalse();
+    }
+
+    @Test
     void tryReserve_isSafeUnderConcurrentAccess() throws InterruptedException {
         int capacity = 10;
         int requesters = 50;

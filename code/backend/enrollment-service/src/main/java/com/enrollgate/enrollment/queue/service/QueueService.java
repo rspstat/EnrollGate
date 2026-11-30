@@ -15,6 +15,8 @@ import org.springframework.stereotype.Service;
  * waiting_queue 테이블에 대한 순수 조회/전이만 담당한다. Course 정원 카운터와의 정합성 조율은
  * EnrollmentService가 course row 비관적 락을 잡은 뒤 이 서비스를 호출하는 방식으로 책임진다
  * (이 서비스 자체는 Course/Enrollment를 참조하지 않는다).
+ *
+ * <p>대기 순서는 id(IDENTITY, 삽입 순서) 오름차순이다. 순번 계산과 승격이 같은 기준을 쓴다.
  */
 @Service
 @RequiredArgsConstructor
@@ -38,10 +40,7 @@ public class QueueService {
         return waitingQueueRepository.save(WaitingQueueEntry.builder().userId(userId).courseId(courseId).build());
     }
 
-    /**
-     * 정원이 없을 때 신청 요청을 대기열에 넣고 응답을 만든다. 두 예약 전략(PessimisticLockReservationStrategy,
-     * RedisAtomicReservationStrategy)이 공통으로 사용한다.
-     */
+    /** 정원이 없을 때 신청 요청을 대기열에 넣고 응답을 만든다. */
     public EnrollmentOutcome.Queued enterQueue(Long userId, Long courseId) {
         WaitingQueueEntry entry = enter(userId, courseId);
         long position = position(entry);
@@ -57,12 +56,17 @@ public class QueueService {
         return waitingQueueRepository.countByCourseIdAndStatusIn(courseId, ACTIVE_STATUSES);
     }
 
+    public Optional<WaitingQueueEntry> findById(Long entryId) {
+        return waitingQueueRepository.findById(entryId);
+    }
+
     public Optional<WaitingQueueEntry> findActive(Long userId, Long courseId) {
         return waitingQueueRepository.findFirstByUserIdAndCourseIdAndStatusInOrderByEnteredAtDesc(userId, courseId, ACTIVE_STATUSES);
     }
 
     public Optional<WaitingQueueEntry> findNotified(Long userId, Long courseId) {
-        return waitingQueueRepository.findByUserIdAndCourseIdAndStatus(userId, courseId, WaitingQueueStatus.NOTIFIED);
+        return waitingQueueRepository.findFirstByUserIdAndCourseIdAndStatusOrderByIdAsc(
+                userId, courseId, WaitingQueueStatus.NOTIFIED);
     }
 
     /**
@@ -70,7 +74,7 @@ public class QueueService {
      * 반드시 호출자가 해당 course row에 대한 비관적 락을 잡은 상태에서 호출해야 한다.
      */
     public Optional<WaitingQueueEntry> promoteNext(Long courseId, Duration confirmWindow) {
-        return waitingQueueRepository.findFirstByCourseIdAndStatusOrderByEnteredAtAsc(courseId, WaitingQueueStatus.WAITING)
+        return waitingQueueRepository.findFirstByCourseIdAndStatusOrderByIdAsc(courseId, WaitingQueueStatus.WAITING)
                 .map(entry -> {
                     entry.notifyTurn(confirmWindow);
                     return entry;
@@ -83,6 +87,10 @@ public class QueueService {
 
     /** WebSocket 순번 브로드캐스트용: 승격/이탈로 순번이 당겨진 나머지 대기자 목록(입장 순서대로). */
     public List<WaitingQueueEntry> findWaitingEntriesInOrder(Long courseId) {
-        return waitingQueueRepository.findByCourseIdAndStatusOrderByEnteredAtAsc(courseId, WaitingQueueStatus.WAITING);
+        return waitingQueueRepository.findByCourseIdAndStatusOrderByIdAsc(courseId, WaitingQueueStatus.WAITING);
+    }
+
+    public List<Long> findCourseIdsWithWaitingEntries() {
+        return waitingQueueRepository.findDistinctCourseIdsByStatus(WaitingQueueStatus.WAITING);
     }
 }

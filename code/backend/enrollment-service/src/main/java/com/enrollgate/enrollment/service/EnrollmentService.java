@@ -25,6 +25,9 @@ import org.springframework.transaction.annotation.Transactional;
  * 신청/취소/대기열(confirm, leave, status, 만료 스윕)을 아우르는 오케스트레이터. 정원 카운터를 건드리는 모든 경로는
  * {@link CourseCapacityPort}를 통해서만 이뤄진다 — 이 서비스는 Course 엔티티/리포지토리를 전혀 알지 못한다
  * (3단계 MSA 분리 경계). 실제 락 방식(비관적 락 vs Redis 원자 연산)은 course-service의 포트 구현이 결정한다.
+ *
+ * <p>이미 있는 신청·대기 항목의 상태를 바꾸는 메서드는 모두 <b>과목 잠금 → 항목 조회 → 상태 확인</b> 순서를 따른다
+ * ({@link CourseCapacityPort}의 잠금 규칙). 같은 좌석이 두 번 반납되는 것을 막는 지점이다.
  */
 @Service
 @RequiredArgsConstructor
@@ -54,9 +57,7 @@ public class EnrollmentService {
 
         LocalDateTime now = LocalDateTime.now();
         if (now.isBefore(snapshot.enrollmentStartAt()) || now.isAfter(snapshot.enrollmentEndAt())) {
-            if (attempt.reserved()) {
-                courseCapacityPort.compensateReserve(courseId);
-            }
+            // 롤백되면서 위의 예약도 함께 취소된다
             throw new EnrollmentPeriodClosedException(courseId);
         }
 
@@ -69,26 +70,28 @@ public class EnrollmentService {
                     Enrollment.builder().userId(userId).courseId(courseId).build());
             return new EnrollmentOutcome.Enrolled(enrollment.getId(), enrollment.getEnrolledAt());
         } catch (DataIntegrityViolationException ex) {
-            // 동시 중복 신청 경합으로 유니크 제약에 걸린 드문 경우: 예약을 보상 트랜잭션으로 되돌린다.
-            courseCapacityPort.compensateReserve(courseId);
+            // 동시 중복 신청이 유니크 제약에 걸린 경우. 예약은 롤백으로 취소된다. 제약 위반 뒤의 PostgreSQL
+            // 트랜잭션은 추가 쿼리를 거부하므로 여기서 DB를 더 건드리지 않는다.
             throw new AlreadyEnrolledException(userId, courseId);
         }
     }
 
     @Transactional
     public void cancel(Long userId, Long enrollmentId) {
+        // 소유자 확인을 겸해 과목 ID만 먼저 읽는다. 엔티티를 잠금 전에 읽으면 1차 캐시에 남아, 잠금을 기다리는 동안
+        // 다른 트랜잭션이 취소한 것을 보지 못한다. 존재 여부를 노출하지 않기 위해 소유자가 아닐 때도 404다.
+        Long courseId = enrollmentRepository.findCourseIdByIdAndUserId(enrollmentId, userId)
+                .orElseThrow(() -> new EnrollmentNotFoundException(enrollmentId));
+        courseCapacityPort.lockCourse(courseId);
+
         Enrollment enrollment = enrollmentRepository.findById(enrollmentId)
                 .orElseThrow(() -> new EnrollmentNotFoundException(enrollmentId));
-        if (!enrollment.getUserId().equals(userId)) {
-            // 존재 여부를 노출하지 않기 위해 소유자가 아닐 때도 동일한 404를 반환한다
-            throw new EnrollmentNotFoundException(enrollmentId);
-        }
         if (enrollment.getStatus() == EnrollmentStatus.CANCELLED) {
             throw new EnrollmentAlreadyCancelledException(enrollmentId);
         }
 
         enrollment.cancel();
-        releaseSeatOrPromote(enrollment.getCourseId());
+        releaseSeatOrPromote(courseId);
     }
 
     @Transactional(readOnly = true)
@@ -103,16 +106,26 @@ public class EnrollmentService {
                 .toList();
     }
 
-    @Transactional
+    /**
+     * 만료나 중복 신청으로 거절할 때도 대기 항목 정리와 좌석 반납은 커밋해야 한다 — 거절 예외로 롤백하면 항목이
+     * 확정 대기 상태로 남고 다음 순번 승격도 취소된다.
+     */
+    @Transactional(noRollbackFor = {QueueConfirmExpiredException.class, AlreadyEnrolledException.class})
     public EnrollmentOutcome.Enrolled confirmQueue(Long userId, Long courseId) {
+        courseCapacityPort.lockCourse(courseId);
         WaitingQueueEntry entry = queueService.findNotified(userId, courseId)
                 .orElseThrow(() -> new NoActiveQueueEntryException(userId, courseId));
 
         if (entry.isExpired(LocalDateTime.now())) {
-            entry.expire();
-            queueNotificationService.notifyExpired(courseId, userId);
-            releaseSeatOrPromote(courseId);
+            expireAndReleaseSeat(entry);
             throw new QueueConfirmExpiredException(courseId);
+        }
+
+        if (enrollmentRepository.existsByUserIdAndCourseId(userId, courseId)) {
+            // 이미 신청 이력이 있는데 남아 있던 대기 항목: 잡아 둔 좌석을 돌려주고 닫는다
+            entry.cancel();
+            releaseSeatOrPromote(courseId);
+            throw new AlreadyEnrolledException(userId, courseId);
         }
 
         entry.confirm();
@@ -123,6 +136,7 @@ public class EnrollmentService {
 
     @Transactional
     public void leaveQueue(Long userId, Long courseId) {
+        courseCapacityPort.lockCourse(courseId);
         WaitingQueueEntry entry = queueService.findActive(userId, courseId)
                 .orElseThrow(() -> new NoActiveQueueEntryException(userId, courseId));
 
@@ -130,6 +144,8 @@ public class EnrollmentService {
         entry.cancel();
         if (wasNotified) {
             releaseSeatOrPromote(courseId);
+        } else {
+            broadcastPositionUpdates(courseId);
         }
     }
 
@@ -150,32 +166,62 @@ public class EnrollmentService {
         return QueueStatusResult.notified(entry.getExpiresAt());
     }
 
-    @Transactional
-    public void expireOverdueQueueEntries() {
-        LocalDateTime now = LocalDateTime.now();
-        for (WaitingQueueEntry entry : queueService.findExpiredNotified(now)) {
-            entry.expire();
-            queueNotificationService.notifyExpired(entry.getCourseId(), entry.getUserId());
-            releaseSeatOrPromote(entry.getCourseId());
-        }
+    /** 확정 시한이 지난 대기 항목(스윕 대상). */
+    @Transactional(readOnly = true)
+    public List<WaitingQueueEntry> findOverdueQueueEntries() {
+        return queueService.findExpiredNotified(LocalDateTime.now());
     }
 
-    private void releaseSeatOrPromote(Long courseId) {
-        courseCapacityPort.releaseSeatOrElse(courseId, () -> {
-            Optional<WaitingQueueEntry> promoted = queueService.promoteNext(courseId, Duration.ofSeconds(confirmWindowSeconds));
-            promoted.ifPresent(entry ->
-                    queueNotificationService.notifyYourTurn(courseId, entry.getUserId(), entry.getExpiresAt()));
-            return promoted.isPresent();
-        });
+    @Transactional
+    public void expireQueueEntry(Long entryId, Long courseId) {
+        courseCapacityPort.lockCourse(courseId);
+        // 잠금을 기다리는 동안 확정·이탈됐을 수 있으므로 잠근 뒤에 다시 읽어 판단한다
+        queueService.findById(entryId)
+                .filter(entry -> entry.isExpired(LocalDateTime.now()))
+                .ifPresent(this::expireAndReleaseSeat);
+    }
+
+    /** 대기자가 있는데 빈자리도 있는 과목. 정상 흐름에서는 곧바로 승격되므로 생기지 않으며, 생기면 스윕이 보정한다. */
+    @Transactional(readOnly = true)
+    public List<Long> findCoursesWithVacancyAndWaiters() {
+        return queueService.findCourseIdsWithWaitingEntries().stream()
+                .filter(courseId -> courseCapacityPort.getSnapshot(courseId).remainingSeats() > 0)
+                .toList();
+    }
+
+    /** 빈자리만큼 대기자를 앞에서부터 승격한다. 정원 증가 시에는 관리자 수정 트랜잭션에 참여한다. */
+    @Transactional
+    public void promoteWaitersIntoVacantSeats(Long courseId) {
+        courseCapacityPort.fillVacantSeats(courseId, () -> promoteNextWaiter(courseId));
         broadcastPositionUpdates(courseId);
     }
 
-    /** 승격/이탈로 대기 순번이 한 칸씩 당겨진 나머지 대기자들에게 갱신된 순번을 push한다. */
+    private void expireAndReleaseSeat(WaitingQueueEntry entry) {
+        entry.expire();
+        queueNotificationService.notifyExpired(entry.getCourseId(), entry.getUserId());
+        releaseSeatOrPromote(entry.getCourseId());
+    }
+
+    private void releaseSeatOrPromote(Long courseId) {
+        courseCapacityPort.releaseSeatOrElse(courseId, () -> promoteNextWaiter(courseId));
+        broadcastPositionUpdates(courseId);
+    }
+
+    private boolean promoteNextWaiter(Long courseId) {
+        Optional<WaitingQueueEntry> promoted =
+                queueService.promoteNext(courseId, Duration.ofSeconds(confirmWindowSeconds));
+        promoted.ifPresent(entry ->
+                queueNotificationService.notifyYourTurn(courseId, entry.getUserId(), entry.getExpiresAt()));
+        return promoted.isPresent();
+    }
+
+    /** 승격/이탈로 대기 순번이 당겨진 나머지 대기자들에게 갱신된 순번을 push한다. */
     private void broadcastPositionUpdates(Long courseId) {
-        for (WaitingQueueEntry entry : queueService.findWaitingEntriesInOrder(courseId)) {
-            long position = queueService.position(entry);
-            queueNotificationService.notifyPositionUpdate(
-                    courseId, entry.getUserId(), position, position * QueueService.ESTIMATED_SECONDS_PER_QUEUE_SLOT);
+        List<WaitingQueueEntry> waiting = queueService.findWaitingEntriesInOrder(courseId);
+        for (int index = 0; index < waiting.size(); index++) {
+            long position = index + 1L;
+            queueNotificationService.notifyPositionUpdate(courseId, waiting.get(index).getUserId(), position,
+                    position * QueueService.ESTIMATED_SECONDS_PER_QUEUE_SLOT);
         }
     }
 

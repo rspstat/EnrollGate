@@ -21,12 +21,15 @@ public interface CourseRepository extends JpaRepository<Course, Long> {
     Optional<Course> findByIdForUpdate(@Param("id") Long id);
 
     /**
-     * 동시성 제어(방식 B, Redis 원자 연산): 이미 Redis EVAL이 정원 초과 여부를 원자적으로 확정한 뒤 호출하는
-     * "이미 허가된" 증가이므로, 앞선 SELECT 없이 단일 UPDATE 문 자체의 원자성만으로 안전하다.
+     * 동시성 제어(방식 B, Redis 원자 연산): Redis EVAL이 먼저 정원을 확인하므로 앞선 SELECT 없이 UPDATE 한 번으로
+     * 반영한다. 정원 조건을 UPDATE에도 걸어 Redis 카운터가 어긋나도 DB에서는 정원을 넘지 않게 한다.
+     *
+     * @return 증가시켰으면 1, 이미 정원이 찼으면 0
      */
     @Modifying
-    @Query("update Course c set c.currentEnrolledCount = c.currentEnrolledCount + 1 where c.id = :id")
-    int incrementEnrolledCount(@Param("id") Long id);
+    @Query("update Course c set c.currentEnrolledCount = c.currentEnrolledCount + 1 "
+            + "where c.id = :id and c.currentEnrolledCount < c.capacity")
+    int incrementEnrolledCountIfAvailable(@Param("id") Long id);
 
     List<Course> findBySemesterAndDepartment(String semester, String department);
 

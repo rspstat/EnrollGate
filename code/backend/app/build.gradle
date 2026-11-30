@@ -14,10 +14,11 @@ dependencies {
 	runtimeOnly 'org.postgresql:postgresql'
 
 	testImplementation 'org.springframework.security:spring-security-test'
-	// 아래 두 줄: 각 서비스 모듈의 implementation 스코프 의존성은 app으로 전이되지 않으므로,
-	// app의 통합 테스트가 UserRepository(JPA)/실제 WebSocket 클라이언트를 직접 쓰기 위해 테스트 전용으로 선언
+	// 아래 세 줄: 각 서비스 모듈의 implementation 스코프 의존성은 app으로 전이되지 않으므로,
+	// app의 통합 테스트가 UserRepository(JPA)/실제 WebSocket 클라이언트/Redis를 직접 쓰기 위해 테스트 전용으로 선언
 	testImplementation 'org.springframework.boot:spring-boot-starter-websocket'
 	testImplementation 'org.springframework.boot:spring-boot-starter-data-jpa'
+	testImplementation 'org.springframework.boot:spring-boot-starter-data-redis'
 	testRuntimeOnly 'com.h2database:h2'
 }
 

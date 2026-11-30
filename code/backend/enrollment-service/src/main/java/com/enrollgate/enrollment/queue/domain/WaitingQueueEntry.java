@@ -17,8 +17,8 @@ import lombok.Getter;
 import lombok.NoArgsConstructor;
 
 /**
- * 감사 로그 겸 1단계(DB 폴링 수준) 대기열 저장소. 실시간 순번 관리를 Redis Sorted Set으로 옮기는 것은
- * 2단계 과제이며, 그 전까지는 이 테이블의 entered_at 순서가 곧 대기열 순서다.
+ * 대기열 저장소 겸 이력. 대기 순서는 id(삽입 순서) 오름차순이다. 순번 관리를 Redis Sorted Set으로 옮기는 방안은
+ * 설계 단계에서 검토했으나 구현하지 않았다.
  */
 @Entity
 @Table(name = "waiting_queue")

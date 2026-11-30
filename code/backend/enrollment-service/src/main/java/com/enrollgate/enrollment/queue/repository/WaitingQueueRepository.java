@@ -7,6 +7,8 @@ import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.repository.query.Param;
 
 public interface WaitingQueueRepository extends JpaRepository<WaitingQueueEntry, Long> {
 
@@ -15,7 +17,8 @@ public interface WaitingQueueRepository extends JpaRepository<WaitingQueueEntry,
     Optional<WaitingQueueEntry> findFirstByUserIdAndCourseIdAndStatusInOrderByEnteredAtDesc(
             Long userId, Long courseId, Collection<WaitingQueueStatus> statuses);
 
-    Optional<WaitingQueueEntry> findByUserIdAndCourseIdAndStatus(Long userId, Long courseId, WaitingQueueStatus status);
+    Optional<WaitingQueueEntry> findFirstByUserIdAndCourseIdAndStatusOrderByIdAsc(
+            Long userId, Long courseId, WaitingQueueStatus status);
 
     /**
      * 대기 순번 계산용. entered_at(타임스탬프) 대신 id(IDENTITY, 삽입 순서와 항상 일치)로 비교한다 —
@@ -26,9 +29,12 @@ public interface WaitingQueueRepository extends JpaRepository<WaitingQueueEntry,
 
     long countByCourseIdAndStatusIn(Long courseId, Collection<WaitingQueueStatus> statuses);
 
-    Optional<WaitingQueueEntry> findFirstByCourseIdAndStatusOrderByEnteredAtAsc(Long courseId, WaitingQueueStatus status);
+    Optional<WaitingQueueEntry> findFirstByCourseIdAndStatusOrderByIdAsc(Long courseId, WaitingQueueStatus status);
 
-    List<WaitingQueueEntry> findByCourseIdAndStatusOrderByEnteredAtAsc(Long courseId, WaitingQueueStatus status);
+    List<WaitingQueueEntry> findByCourseIdAndStatusOrderByIdAsc(Long courseId, WaitingQueueStatus status);
 
     List<WaitingQueueEntry> findByStatusAndExpiresAtBefore(WaitingQueueStatus status, LocalDateTime time);
+
+    @Query("select distinct e.courseId from WaitingQueueEntry e where e.status = :status")
+    List<Long> findDistinctCourseIdsByStatus(@Param("status") WaitingQueueStatus status);
 }

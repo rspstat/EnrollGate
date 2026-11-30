@@ -72,7 +72,7 @@ class QueueServiceTest {
     @Test
     void promoteNext_notifiesEarliestWaitingEntry() {
         WaitingQueueEntry entry = entryWithId(7L, 2L, 100L);
-        when(waitingQueueRepository.findFirstByCourseIdAndStatusOrderByEnteredAtAsc(100L, WaitingQueueStatus.WAITING))
+        when(waitingQueueRepository.findFirstByCourseIdAndStatusOrderByIdAsc(100L, WaitingQueueStatus.WAITING))
                 .thenReturn(Optional.of(entry));
 
         Optional<WaitingQueueEntry> promoted = queueService.promoteNext(100L, Duration.ofSeconds(60));
@@ -84,7 +84,7 @@ class QueueServiceTest {
 
     @Test
     void promoteNext_returnsEmpty_whenNoOneWaiting() {
-        when(waitingQueueRepository.findFirstByCourseIdAndStatusOrderByEnteredAtAsc(anyLong(), any()))
+        when(waitingQueueRepository.findFirstByCourseIdAndStatusOrderByIdAsc(anyLong(), any()))
                 .thenReturn(Optional.empty());
 
         Optional<WaitingQueueEntry> promoted = queueService.promoteNext(100L, Duration.ofSeconds(60));

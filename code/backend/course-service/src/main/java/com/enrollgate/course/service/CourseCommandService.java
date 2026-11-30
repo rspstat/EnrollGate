@@ -1,9 +1,11 @@
 package com.enrollgate.course.service;
 
+import com.enrollgate.common.contract.CourseCapacityIncreasedEvent;
 import com.enrollgate.course.domain.Course;
 import com.enrollgate.course.repository.CourseRepository;
 import java.time.LocalDateTime;
 import lombok.RequiredArgsConstructor;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -12,6 +14,7 @@ import org.springframework.transaction.annotation.Transactional;
 public class CourseCommandService {
 
     private final CourseRepository courseRepository;
+    private final ApplicationEventPublisher eventPublisher;
 
     @Transactional
     public Long create(String courseCode, String name, String professorName, String department, Integer credit,
@@ -37,7 +40,11 @@ public class CourseCommandService {
                 .orElseThrow(() -> new CourseNotFoundException(courseId));
         course.updateDetails(name, professorName, department, credit, enrollmentStartAt, enrollmentEndAt);
         if (capacity != null) {
+            boolean increased = capacity > course.getCapacity();
             course.updateCapacity(capacity);
+            if (increased) {
+                eventPublisher.publishEvent(new CourseCapacityIncreasedEvent(courseId));
+            }
         }
     }
 }
