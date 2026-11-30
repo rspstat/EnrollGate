@@ -57,6 +57,15 @@ jobs:
           ENROLLGATE_TEST_REDIS: "true"
         run: ./gradlew test --no-daemon
 
+      # Redis 테스트는 서버에 연결하지 못하면 실패하지 않고 건너뛰므로, CI에서는 건너뛴 테스트가 있으면 실패시킨다
+      - name: Verify no test was skipped
+        run: |
+          read -r total skipped < <(grep -h "<testsuite " */build/test-results/test/*.xml \
+            | sed -E 's/.* tests="([0-9]+)" skipped="([0-9]+)".*/\1 \2/' \
+            | awk '{t+=$1; s+=$2} END {print t+0, s+0}')
+          echo "::notice title=Test summary::tests=$total skipped=$skipped"
+          [ "$total" -gt 0 ] && [ "$skipped" -eq 0 ]
+
       - name: Publish test reports
         if: always()
         uses: actions/upload-artifact@v4
