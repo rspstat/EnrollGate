@@ -9,6 +9,7 @@ import com.enrollgate.course.domain.Course;
 import com.enrollgate.course.repository.CourseRepository;
 import java.time.LocalDateTime;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InjectMocks;
@@ -100,12 +101,24 @@ class PessimisticLockCourseCapacityAdapterTest {
     }
 
     @Test
-    void compensateReserve_decrements() {
+    void fillVacantSeats_promotesUntilFull() {
+        Course course = course(3, 1);
+        when(courseRepository.findByIdForUpdate(100L)).thenReturn(Optional.of(course));
+        AtomicInteger waiters = new AtomicInteger(5);
+
+        adapter.fillVacantSeats(100L, () -> waiters.getAndDecrement() > 0);
+
+        assertThat(course.getCurrentEnrolledCount()).isEqualTo(3);
+        assertThat(waiters.get()).isEqualTo(3);
+    }
+
+    @Test
+    void fillVacantSeats_stopsWhenNobodyIsWaiting() {
         Course course = course(3, 1);
         when(courseRepository.findByIdForUpdate(100L)).thenReturn(Optional.of(course));
 
-        adapter.compensateReserve(100L);
+        adapter.fillVacantSeats(100L, () -> false);
 
-        assertThat(course.getCurrentEnrolledCount()).isEqualTo(0);
+        assertThat(course.getCurrentEnrolledCount()).isEqualTo(1);
     }
 }

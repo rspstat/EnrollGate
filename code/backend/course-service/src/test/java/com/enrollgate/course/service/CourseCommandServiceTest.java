@@ -2,8 +2,11 @@ package com.enrollgate.course.service;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
+import com.enrollgate.common.contract.CourseCapacityIncreasedEvent;
 import com.enrollgate.course.domain.Course;
 import com.enrollgate.course.repository.CourseRepository;
 import java.time.LocalDateTime;
@@ -13,6 +16,7 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.test.util.ReflectionTestUtils;
 
 @ExtendWith(MockitoExtension.class)
@@ -20,6 +24,9 @@ class CourseCommandServiceTest {
 
     @Mock
     private CourseRepository courseRepository;
+
+    @Mock
+    private ApplicationEventPublisher eventPublisher;
 
     @InjectMocks
     private CourseCommandService courseCommandService;
@@ -58,6 +65,17 @@ class CourseCommandServiceTest {
         courseCommandService.update(1L, null, null, null, null, 50, null, null);
 
         assertThat(course.getCapacity()).isEqualTo(50);
+        verify(eventPublisher).publishEvent(new CourseCapacityIncreasedEvent(1L));
+    }
+
+    @Test
+    void update_publishesNoEvent_whenCapacityDoesNotIncrease() {
+        Course course = course(1L, 40, 10);
+        when(courseRepository.findByIdForUpdate(1L)).thenReturn(Optional.of(course));
+
+        courseCommandService.update(1L, null, null, null, null, 30, null, null);
+
+        verifyNoInteractions(eventPublisher);
     }
 
     @Test

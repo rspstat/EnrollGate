@@ -9,6 +9,7 @@ import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
 import jakarta.persistence.PrePersist;
 import jakarta.persistence.Table;
+import jakarta.persistence.UniqueConstraint;
 import java.time.LocalDateTime;
 import lombok.AccessLevel;
 import lombok.Builder;
@@ -21,7 +22,9 @@ import lombok.NoArgsConstructor;
  * 3단계에서 Enrollment Service를 분리할 때 그대로 서비스 간 참조 방식이 된다.
  */
 @Entity
-@Table(name = "enrollments")
+// 운영 스키마(Flyway V1)의 유니크 제약을 선언해, 스키마를 엔티티에서 생성하는 H2 테스트에도 같은 제약이 걸리게 한다
+@Table(name = "enrollments", uniqueConstraints =
+        @UniqueConstraint(name = "uq_enrollments_user_course", columnNames = {"user_id", "course_id"}))
 @Getter
 @NoArgsConstructor(access = AccessLevel.PROTECTED)
 public class Enrollment {

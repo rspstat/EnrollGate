@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -76,6 +77,15 @@ class EnrollmentServiceTest {
         return entry;
     }
 
+    /** 사용자 1이 과목 100에 신청해 둔 신청(id 500)을 조회되도록 스텁한다. */
+    private Enrollment ownedEnrollment() {
+        Enrollment enrollment = Enrollment.builder().userId(1L).courseId(100L).build();
+        ReflectionTestUtils.setField(enrollment, "id", 500L);
+        when(enrollmentRepository.findCourseIdByIdAndUserId(500L, 1L)).thenReturn(Optional.of(100L));
+        org.mockito.Mockito.lenient().when(enrollmentRepository.findById(500L)).thenReturn(Optional.of(enrollment));
+        return enrollment;
+    }
+
     /** releaseSeatOrElse 목(mock) 호출 시 실제 어댑터처럼 콜백을 실행하도록 스텁한다. */
     private void stubReleaseSeatOrElseInvokesCallback(Long courseId) {
         doAnswer(invocation -> {
@@ -124,7 +134,7 @@ class EnrollmentServiceTest {
     }
 
     @Test
-    void enroll_throwsAndCompensates_whenPeriodNotStarted() {
+    void enroll_throws_whenPeriodNotStarted() {
         when(enrollmentRepository.existsByUserIdAndCourseId(1L, 100L)).thenReturn(false);
         CourseSnapshot snapshot = new CourseSnapshot(100L, "CSE401", "n", 10, 0,
                 LocalDateTime.now().plusDays(1), LocalDateTime.now().plusDays(2));
@@ -134,11 +144,12 @@ class EnrollmentServiceTest {
         assertThatThrownBy(() -> enrollmentService.enroll(1L, 100L))
                 .isInstanceOf(EnrollmentPeriodClosedException.class);
 
-        verify(courseCapacityPort).compensateReserve(100L);
+        // 예약 취소는 이 예외로 인한 트랜잭션 롤백이 담당한다
+        verify(enrollmentRepository, never()).save(any());
     }
 
     @Test
-    void enroll_compensatesAndThrowsAlreadyEnrolled_onConcurrentDuplicateInsert() {
+    void enroll_throwsAlreadyEnrolled_onConcurrentDuplicateInsert() {
         when(enrollmentRepository.existsByUserIdAndCourseId(1L, 100L)).thenReturn(false);
         when(courseCapacityPort.attemptReservation(100L))
                 .thenReturn(new CourseCapacityPort.ReservationAttempt(snapshot(3, 0), true));
@@ -146,15 +157,11 @@ class EnrollmentServiceTest {
 
         assertThatThrownBy(() -> enrollmentService.enroll(1L, 100L))
                 .isInstanceOf(AlreadyEnrolledException.class);
-
-        verify(courseCapacityPort).compensateReserve(100L);
     }
 
     @Test
     void cancel_releasesSeat_delegatingToPort() {
-        Enrollment enrollment = Enrollment.builder().userId(1L).courseId(100L).build();
-        ReflectionTestUtils.setField(enrollment, "id", 500L);
-        when(enrollmentRepository.findById(500L)).thenReturn(Optional.of(enrollment));
+        Enrollment enrollment = ownedEnrollment();
         when(queueService.promoteNext(eq(100L), any())).thenReturn(Optional.empty());
         stubReleaseSeatOrElseInvokesCallback(100L);
 
@@ -166,13 +173,24 @@ class EnrollmentServiceTest {
     }
 
     @Test
+    void cancel_locksCourse_beforeReadingEnrollmentState() {
+        ownedEnrollment();
+        stubReleaseSeatOrElseInvokesCallback(100L);
+        when(queueService.promoteNext(eq(100L), any())).thenReturn(Optional.empty());
+
+        enrollmentService.cancel(1L, 500L);
+
+        var order = inOrder(courseCapacityPort, enrollmentRepository);
+        order.verify(courseCapacityPort).lockCourse(100L);
+        order.verify(enrollmentRepository).findById(500L);
+    }
+
+    @Test
     void cancel_notifiesPromotedUser_whenSomeoneWasWaiting() {
-        Enrollment enrollment = Enrollment.builder().userId(1L).courseId(100L).build();
-        ReflectionTestUtils.setField(enrollment, "id", 500L);
+        ownedEnrollment();
         WaitingQueueEntry promoted = waitingEntry(2L, 9L, 100L);
         promoted.notifyTurn(Duration.ofSeconds(60));
 
-        when(enrollmentRepository.findById(500L)).thenReturn(Optional.of(enrollment));
         when(queueService.promoteNext(eq(100L), any())).thenReturn(Optional.of(promoted));
         stubReleaseSeatOrElseInvokesCallback(100L);
 
@@ -183,23 +201,20 @@ class EnrollmentServiceTest {
 
     @Test
     void cancel_throws_whenCallerIsNotOwner() {
-        Enrollment enrollment = Enrollment.builder().userId(1L).courseId(100L).build();
-        ReflectionTestUtils.setField(enrollment, "id", 500L);
-        when(enrollmentRepository.findById(500L)).thenReturn(Optional.of(enrollment));
+        when(enrollmentRepository.findCourseIdByIdAndUserId(500L, 2L)).thenReturn(Optional.empty());
 
         assertThatThrownBy(() -> enrollmentService.cancel(2L, 500L))
                 .isInstanceOf(EnrollmentNotFoundException.class);
+        verify(courseCapacityPort, never()).lockCourse(any());
     }
 
     @Test
     void cancel_throws_whenAlreadyCancelled() {
-        Enrollment enrollment = Enrollment.builder().userId(1L).courseId(100L).build();
-        ReflectionTestUtils.setField(enrollment, "id", 500L);
-        enrollment.cancel();
-        when(enrollmentRepository.findById(500L)).thenReturn(Optional.of(enrollment));
+        ownedEnrollment().cancel();
 
         assertThatThrownBy(() -> enrollmentService.cancel(1L, 500L))
                 .isInstanceOf(EnrollmentAlreadyCancelledException.class);
+        verify(courseCapacityPort, never()).releaseSeatOrElse(any(), any());
     }
 
     @Test
@@ -240,6 +255,22 @@ class EnrollmentServiceTest {
 
         assertThatThrownBy(() -> enrollmentService.confirmQueue(2L, 100L))
                 .isInstanceOf(NoActiveQueueEntryException.class);
+    }
+
+    @Test
+    void confirmQueue_closesLeftoverEntry_whenAlreadyEnrolled() {
+        WaitingQueueEntry entry = notifiedEntry(1L, 2L, 100L, LocalDateTime.now().plusSeconds(30));
+        when(queueService.findNotified(2L, 100L)).thenReturn(Optional.of(entry));
+        when(enrollmentRepository.existsByUserIdAndCourseId(2L, 100L)).thenReturn(true);
+        when(queueService.promoteNext(eq(100L), any())).thenReturn(Optional.empty());
+        stubReleaseSeatOrElseInvokesCallback(100L);
+
+        assertThatThrownBy(() -> enrollmentService.confirmQueue(2L, 100L))
+                .isInstanceOf(AlreadyEnrolledException.class);
+
+        assertThat(entry.getStatus()).isEqualTo(WaitingQueueStatus.CANCELLED);
+        verify(courseCapacityPort).releaseSeatOrElse(eq(100L), any());
+        verify(enrollmentRepository, never()).save(any());
     }
 
     @Test
@@ -299,16 +330,28 @@ class EnrollmentServiceTest {
     }
 
     @Test
-    void expireOverdueQueueEntries_expiresAndReleasesEach() {
+    void expireQueueEntry_expiresAndReleasesSeat_whenStillOverdue() {
         WaitingQueueEntry overdue = notifiedEntry(1L, 2L, 100L, LocalDateTime.now().minusSeconds(1));
-        when(queueService.findExpiredNotified(any())).thenReturn(List.of(overdue));
+        when(queueService.findById(1L)).thenReturn(Optional.of(overdue));
         when(queueService.promoteNext(eq(100L), any())).thenReturn(Optional.empty());
         stubReleaseSeatOrElseInvokesCallback(100L);
 
-        enrollmentService.expireOverdueQueueEntries();
+        enrollmentService.expireQueueEntry(1L, 100L);
 
         assertThat(overdue.getStatus()).isEqualTo(WaitingQueueStatus.EXPIRED);
         verify(courseCapacityPort).releaseSeatOrElse(eq(100L), any());
+    }
+
+    @Test
+    void expireQueueEntry_doesNothing_whenHandledWhileWaitingForLock() {
+        WaitingQueueEntry confirmed = notifiedEntry(1L, 2L, 100L, LocalDateTime.now().minusSeconds(1));
+        confirmed.confirm();
+        when(queueService.findById(1L)).thenReturn(Optional.of(confirmed));
+
+        enrollmentService.expireQueueEntry(1L, 100L);
+
+        assertThat(confirmed.getStatus()).isEqualTo(WaitingQueueStatus.CONFIRMED);
+        verify(courseCapacityPort, never()).releaseSeatOrElse(any(), any());
     }
 
     @Test
