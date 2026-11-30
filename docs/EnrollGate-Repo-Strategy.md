@@ -24,8 +24,7 @@ enrollgate/code/backend/
 │
 ├── common/                          # 공통: JWT, 예외 처리, Security 설정, 서비스 간 포트 인터페이스
 │   └── src/main/java/com/enrollgate/common/
-│       ├── config/                  # WebSocket 관련 설정 등 (도메인 특정 config는 각 서비스 모듈에 위치)
-│       ├── contract/                 # CourseCapacityPort, QueueLengthPort — 서비스 간 순환 의존 방지용 포트
+│       ├── contract/                 # CourseCapacityPort, QueueLengthPort, CourseCapacityIncreasedEvent — 서비스 간 계약
 │       ├── exception/
 │       └── security/
 │
@@ -44,7 +43,7 @@ enrollgate/code/backend/
 │       ├── queue/                   # 대기열 로직 (DB 폴링 + WebSocket)
 │       └── queue/websocket/         # QueueSessionRegistry, QueueNotificationService, QueueWebSocketConfig
 │
-├── ai-service/                      # 4단계 스캐폴드 (아직 로직 없음)
+├── ai-service/                      # 봇 탐지 (Redis Streams 컨슈머, 스코어러 2종, 관리자 로그 API)
 │
 ├── app/                             # 실행 가능한 조립 지점 — 위 5개 모듈을 전부 implementation으로 모아 부팅
 │   └── src/main/java/com/enrollgate/

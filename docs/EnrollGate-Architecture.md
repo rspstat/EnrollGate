@@ -38,7 +38,7 @@ graph TB
 | 서비스 | 책임 | DB 소유 | 분리 근거 |
 |---|---|---|---|
 | **User Service** | 회원가입, 로그인, JWT 발급/검증 | Users | 인증은 다른 도메인과 독립적으로 스케일링 가능해야 함 |
-| **Course Service** | 과목 CRUD, 학기별 조회 | Courses | 읽기 위주 트래픽, 캐싱 적용 지점이 명확히 분리됨 |
+| **Course Service** | 과목 CRUD, 학기별 조회 | Courses | 읽기 위주 트래픽, 캐싱 적용 지점이 명확히 분리됨 (캐싱은 미구현) |
 | **Enrollment Service** | 신청/취소, 정원 카운터 관리, 대기열, WebSocket | Enrollments, Waiting Queue | **프로젝트의 핵심.** 쓰기 트래픽이 집중되는 지점이라 독립적으로 스케일 아웃해야 함 |
 | **AI Service** | 봇 탐지, 이상 트래픽 스코어링 | Bot Detection Logs | 연산 성격이 달라(ML 추론) 별도 리소스(예: GPU 불필요하지만 CPU 집약적 배치)로 분리 |
 
@@ -60,17 +60,18 @@ graph TB
 - **1단계(MVP)**: A(비관적 락)로 먼저 구현 — 가장 이해하기 쉽고 정합성이 명확해서 베이스라인으로 삼기 좋음
 - **2단계(성능 개선)**: B(Redis 원자 연산)로 전환 후 **A와 B를 동일 조건에서 부하테스트로 비교**
 - 이 비교 자체가 프로젝트의 핵심 성능 스토리가 됩니다. ("비관적 락 환경에서 X TPS → Redis 원자 연산 전환 후 Y TPS, Z% 개선")
-- C(분산 락)는 대기열 확정 처리(`queue/confirm`)처럼 복잡한 비즈니스 로직이 임계 구역에 필요한 경우에 한정적으로 사용 고려
+- C(분산 락)는 채택하지 않았다 — 대기열 확정처럼 여러 상태를 함께 바꾸는 경로는 course row 비관적 락으로 직렬화한다(10절)
 
 ---
 
-## 4. Redis의 3가지 용도 (명확히 구분해서 설명할 것)
+## 4. Redis의 용도 (명확히 구분해서 설명할 것)
 
 같은 Redis를 쓰더라도 용도가 다르다는 걸 명확히 구분해야 설계 의도가 잘 전달됩니다.
 
-1. **동시성 제어**: 정원 카운터 원자 연산 (Lua Script)
-2. **대기열 관리**: Sorted Set으로 순번 관리 (score = 진입 timestamp)
-3. **캐싱**: 과목 목록 조회 API 응답 캐싱 (Course Service, TTL 기반)
+1. **동시성 제어**: 정원 카운터 원자 연산 (Lua Script, `redis-atomic` 전략)
+2. **봇 탐지**: 요청 특징 카운터(마지막 요청 시각, 1분 내 반복 횟수)와 신청 이벤트 Stream
+
+> 설계 초안에 있던 **Sorted Set 대기열**과 **과목 목록 캐싱은 구현하지 않았다.** 대기열은 `waiting_queue` 테이블 기반이다.
 
 ---
 
@@ -80,7 +81,7 @@ graph TB
 |---|---|---|
 | Enrollment → AI Service | 비동기 (**Redis Streams**로 확정, 4단계 구현 완료) | 봇 탐지가 신청 처리 자체를 지연시키면 안 됨 |
 | GW → User/Course/Enrollment | 동기 REST | 클라이언트 요청-응답 흐름상 즉시 답이 필요 |
-| Enrollment 서비스 간 WebSocket 이벤트 동기화 | Redis Pub/Sub | 여러 인스턴스에 분산된 WebSocket 커넥션에 순번 갱신을 broadcast |
+| Enrollment 서비스 간 WebSocket 이벤트 동기화 | Redis Pub/Sub (**미구현** — 단일 인스턴스) | 여러 인스턴스에 분산된 WebSocket 커넥션에 순번 갱신을 broadcast |
 
 ---
 
@@ -90,7 +91,7 @@ graph TB
 |---|---|---|
 | 언어/프레임워크 | Java + Spring Boot | 국내 채용 시장 표준 |
 | DB | PostgreSQL | 트랜잭션/락 기능이 검증된 RDBMS |
-| 캐시/락/대기열 | Redis | 다목적 활용 (위 3가지 용도) |
+| 원자 연산/이벤트 | Redis | 4절 참고. 대기열은 PostgreSQL |
 | 메시지 큐 | Redis Streams (확정) | AI Service 비동기 연동 — 이미 Redis 인프라를 쓰고 있어 Kafka 없이 Consumer Group으로 충분히 구현 |
 | 인증 | JWT | Stateless, MSA 환경에 적합 |
 | 실시간 통신 | WebSocket (Spring WebSocket) | 대기열 순번 push |
@@ -109,24 +110,24 @@ graph TB
 | 2단계 | k6 부하테스트 → Redis 원자 연산 전환 → A/B 성능 비교, WebSocket 도입 |
 | 3단계 | User/Course/Enrollment 서비스 분리(**Gradle 멀티모듈로 논리적 분리 완료**, 실제 프로세스/DB 물리 분리와 API Gateway는 범위 밖으로 확정 — 아래 3단계 구현 메모 참고) |
 | 4단계 | AI Service 분리, 비동기 메시지 큐 연동 (**완료** — Redis Streams + 휴리스틱/Isolation Forest 이중 스코어러, 아래 4단계 구현 메모 참고) |
-| 5단계 | Docker + GitHub Actions + AWS 배포 |
+| 5단계 | Docker + GitHub Actions (**완료** — AWS 배포는 범위 밖) |
 
 ---
 
 ## 8. Open Questions
 
 - [x] API Gateway 자체 구현 vs 기성 솔루션 사용 여부: **범위 밖으로 확정** — 물리적으로 분리된 서비스가 없으므로(단일 프로세스) Gateway 자체가 불필요해짐
-- [x] Kafka vs Redis Streams — **Redis Streams로 확정** (Consumer Group으로 재시작 후에도 미처리 이벤트를 잃지 않음, 별도 인프라 추가 없이 기존 Redis 재사용)
+- [x] Kafka vs Redis Streams — **Redis Streams로 확정** (Consumer Group이라 아직 읽지 않은 이벤트는 재시작 후에도 처리된다 — 읽은 뒤 ack 전에 종료된 pending 항목의 재처리는 미구현. 별도 인프라 추가 없이 기존 Redis 재사용)
 
 ---
 
 ## 9. 4단계 구현 메모 — AI 봇 탐지 연동
 
 ### 이벤트 흐름
-`EnrollmentController` → (신청 성공/큐잉/이미신청 등 모든 결과에서) `EnrollEventPublisher.publish()` → Redis Stream `enrollgate:enroll-events` → `ai-service`의 `EnrollEventConsumer`가 Consumer Group(`ai-service`)으로 5초 주기 `XREADGROUP` 폴링 → `BotDetectionScorer.score()` → `bot_detection_logs` 테이블에 저장. Publisher는 어떤 예외도 던지지 않으며(try-catch로 완전히 감쌈), Consumer는 개별 레코드 처리가 실패해도 무조건 ack해 하나의 실패 레코드가 파이프라인 전체를 막는(poison message) 상황을 방지한다.
+`EnrollmentController` → (신청 성공/큐잉/이미신청 등 모든 결과에서) `EnrollEventPublisher.publish()` → Redis Stream `enrollgate:enroll-events` → `ai-service`의 `EnrollEventConsumer`가 Consumer Group(`ai-service`)으로 5초 주기 `XREADGROUP` 폴링 → `BotDetectionScorer.score()` → `bot_detection_logs` 테이블에 저장. Publisher는 전용 스레드에서 발행해 요청을 지연시키지 않고 어떤 예외도 던지지 않는다. Consumer는 Redis가 늦게 뜨거나 재시작해 그룹이 없어도 다음 주기에 다시 만들며, 개별 레코드 처리가 실패해도 무조건 ack해 하나의 실패 레코드가 파이프라인 전체를 막는(poison message) 상황을 방지한다.
 
 ### 스코어러 전략 (2번째 `@ConditionalOnProperty` 택일 패턴)
-2단계의 `EnrollmentReservationStrategy`(pessimistic-lock/redis-atomic)와 동일한 설계 원칙 — 인터페이스(`BotDetectionScorer`) + 설정 기반 구현체 택일:
+2단계의 동시성 전략 택일(pessimistic-lock/redis-atomic)과 동일한 설계 원칙 — 인터페이스(`BotDetectionScorer`) + 설정 기반 구현체 택일:
 - **기본값 `heuristic`**: 요청 간격<1초(+0.4), 1분 내 반복≥5회(+0.3), User-Agent 이상치(+0.3) 가중합, 0.6 이상이면 `FLAGGED`. 외부 의존성 없이 항상 동작
 - **`isolation-forest`**: `code/ai-model`(FastAPI + scikit-learn)에 HTTP로 위임. 이 서비스가 꺼져 있거나 응답 실패 시 예외를 잡아 즉시 휴리스틱으로 폴백 — 봇 탐지는 부가 기능이므로 이 경로가 신청 자체에 영향을 줘서는 안 된다는 원칙을 지킴
 
@@ -147,3 +148,27 @@ graph TB
 - **서비스 간 순환 의존 문제**를 실제로 겪었다: enrollment는 정원 예약/반납을 위해 course의 데이터가 필요하고(enrollment→course), course는 과목 목록에 대기열 길이를 표시하려고 enrollment의 데이터가 필요하다(course→enrollment). 두 방향 모두 직접 참조하면 Gradle이 순환 모듈 의존으로 빌드를 거부한다. `common.contract` 패키지에 `CourseCapacityPort`, `QueueLengthPort` 두 인터페이스를 두고 각 서비스가 자기 도메인의 어댑터만 제공하는 방식(포트-어댑터 패턴)으로 양방향 모두 해결했다.
 - **정원 카운터 갱신 로직 자체를 course-service로 재배치**했다 — 원래 1~2단계에서는 `EnrollmentService` 안에 비관적 락/Redis 두 전략이 있었지만, "정원 카운터는 Course의 데이터이니 그 동시성 제어도 Course가 책임져야 한다"는 원칙에 따라 `PessimisticLockCourseCapacityAdapter`/`RedisAtomicCourseCapacityAdapter`로 옮겼다. Enrollment는 이제 `CourseCapacityPort.attemptReservation()`을 호출해 "예약됐는지 여부"만 받는다.
 - **동시성 버그를 실제로 발견했다**: 포트 분리 리팩터링 중 `EnrollmentService.enroll()`이 (잠금 없는) `getSnapshot()`으로 기간을 확인한 뒤 (잠금 있는) 예약을 시도하도록 짰는데, 같은 트랜잭션 안에서 먼저 읽은 엔티티가 Hibernate 1차 캐시에 있으면 뒤이은 "잠금 조회"가 실제 DB 락으로 이어지지 않아 `EnrollmentConcurrencyTest`(정원 3석, 동시 15건)가 15건 전부 성공으로 실패했다. `attemptReservation()` 하나로 스냅샷 확인과 예약을 원자적으로 합쳐 해결 — 이 프로젝트의 핵심 주장("정원 초과 판매 0건")을 지키는 코드를 리팩터링할 때는 반드시 동시성 테스트로 재검증해야 한다는 걸 실제로 보여준 사례다.
+
+---
+
+## 10. 좌석 정합성 구현 메모 (2026-11-30)
+
+### 불변식
+`courses.current_enrolled_count` = `ENROLLED` 신청 수 + `NOTIFIED`(확정 대기) 항목 수 ≤ `capacity`
+
+### 잠금 규칙
+- **신청**: 정원 확인과 예약을 `attemptReservation()` 한 번으로 처리한다.
+- **취소·확정·이탈·만료**: `lockCourse()` → 항목 조회 → 상태 확인 → 변경. 잠금 전에 읽은 상태로 판단하지 않는다(엔티티를 미리 읽으면 1차 캐시 때문에 잠금 후에도 옛 상태가 보이므로, 잠금 전에는 과목 ID만 조회한다).
+- 모든 경로가 과목 잠금을 먼저 잡으므로 잠금 순서가 하나다.
+
+**발견한 버그**: 신청 경로만 직렬화하고 취소·이탈은 상태 확인을 잠금 밖에서 했다. 동시에 들어온 취소 요청이 모두 "아직 유효함"을 보고 좌석을 각각 반납해, 정원 5석 과목에 9명이 등록됐다. 기존 동시성 테스트는 신청만 동시에 보냈기 때문에 잡지 못했다. `EnrollmentRaceScenarios`가 반납 경로의 경합까지 위 불변식으로 검증한다.
+
+### 알림
+WebSocket push는 커밋 후에 보낸다. 롤백된 일을 알리거나, 알림을 받은 사용자가 아직 이전 상태를 보는 일이 없고, 느린 클라이언트가 과목 잠금을 붙잡지 않는다.
+
+### Redis 전략
+Redis 카운터는 빠른 1차 관문, DB가 최종 기준이다. 정원 조건을 건 `UPDATE`, 롤백 시 반납, 커밋 후 반납으로 맞춘다.
+
+남은 한계(`redis-atomic`에서만):
+- 대기열 진입은 과목 잠금 없이 일어나므로, 취소와 겹치면 빈자리가 있는데 대기자가 남을 수 있다. 만료 스윕이 5초 안에 승격한다.
+- 같은 사용자의 동시 요청이 대기 항목을 중복 생성할 수 있다. 두 번째 항목은 확정 시 `ALREADY_ENROLLED`로 정리되거나 만료된다.
