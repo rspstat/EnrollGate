@@ -1,5 +1,6 @@
 package com.enrollgate.ai.service;
 
+import java.time.Duration;
 import java.util.Map;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -25,6 +26,8 @@ import org.springframework.web.client.RestTemplate;
 public class PythonModelBotDetectionScorer implements BotDetectionScorer {
 
     private static final Logger log = LoggerFactory.getLogger(PythonModelBotDetectionScorer.class);
+    private static final Duration CONNECT_TIMEOUT = Duration.ofSeconds(1);
+    private static final Duration READ_TIMEOUT = Duration.ofSeconds(2);
 
     private final RestTemplate restTemplate;
     private final HeuristicBotDetectionScorer fallback = new HeuristicBotDetectionScorer();
@@ -37,8 +40,16 @@ public class PythonModelBotDetectionScorer implements BotDetectionScorer {
         // h2c(HTTP/2 cleartext) 업그레이드를 시도하는데, uvicorn(h11)은 이 업그레이드 요청을 이해하지 못해
         // "Unsupported upgrade request"로 커넥션을 오염시키고 이후 요청까지 422로 깨뜨린다.
         // HttpURLConnection 기반의 구식 SimpleClientHttpRequestFactory는 HTTP/1.1만 쓰므로 이 문제가 없다.
-        this.restTemplate = restTemplateBuilder.requestFactory(SimpleClientHttpRequestFactory::new).build();
+        this.restTemplate = restTemplateBuilder.requestFactory(PythonModelBotDetectionScorer::requestFactory).build();
         this.scoringUrl = scoringUrl;
+    }
+
+    /** 타임아웃이 없으면 응답하지 않는 스코어링 서비스가 컨슈머 스레드를 무기한 붙잡는다. */
+    private static SimpleClientHttpRequestFactory requestFactory() {
+        SimpleClientHttpRequestFactory factory = new SimpleClientHttpRequestFactory();
+        factory.setConnectTimeout(CONNECT_TIMEOUT);
+        factory.setReadTimeout(READ_TIMEOUT);
+        return factory;
     }
 
     @Override

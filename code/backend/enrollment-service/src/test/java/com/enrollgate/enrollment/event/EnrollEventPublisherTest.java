@@ -46,7 +46,8 @@ class EnrollEventPublisherTest {
         }
         assumeTrue(redisReachable, "로컬 Redis(localhost:6379)에 연결할 수 없어 이 테스트를 건너뜁니다");
 
-        publisher = new EnrollEventPublisher(redisTemplate);
+        // 발행 직후 스트림을 읽어 검증하므로 호출 스레드에서 바로 실행한다
+        publisher = new EnrollEventPublisher(redisTemplate, Runnable::run);
         userId = USER_ID_SEQUENCE.incrementAndGet();
         courseId = 900_000L;
     }
@@ -115,7 +116,7 @@ class EnrollEventPublisherTest {
         brokenFactory.destroy();
         StringRedisTemplate brokenTemplate = new StringRedisTemplate(brokenFactory);
         brokenTemplate.afterPropertiesSet();
-        EnrollEventPublisher brokenPublisher = new EnrollEventPublisher(brokenTemplate);
+        EnrollEventPublisher brokenPublisher = new EnrollEventPublisher(brokenTemplate, Runnable::run);
 
         org.junit.jupiter.api.Assertions.assertDoesNotThrow(
                 () -> brokenPublisher.publish(userId, courseId, "Mozilla/5.0", "ENROLLED"));

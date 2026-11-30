@@ -3,7 +3,6 @@ package com.enrollgate.ai.service;
 import com.enrollgate.ai.domain.BotDetectionLog;
 import com.enrollgate.ai.repository.BotDetectionLogRepository;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import jakarta.annotation.PostConstruct;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -37,23 +36,19 @@ public class EnrollEventConsumer {
     private final BotDetectionLogRepository botDetectionLogRepository;
     private final ObjectMapper objectMapper;
 
-    @PostConstruct
-    void ensureConsumerGroup() {
-        try {
-            redisTemplate.opsForStream().createGroup(STREAM_KEY, ReadOffset.from("0"), CONSUMER_GROUP);
-        } catch (Exception ex) {
-            // 그룹이 이미 있거나(BUSYGROUP) Redis가 아직 안 떠 있는 경우 — 폴링 시점에 다시 시도되므로 무시한다.
-            log.debug("봇 탐지 컨슈머 그룹 생성 스킵: {}", ex.getMessage());
-        }
-    }
+    private boolean consumerGroupReady;
 
     @Scheduled(fixedDelayString = "${ai.event-poll-interval-ms:5000}")
     public void poll() {
+        if (!consumerGroupReady) {
+            createConsumerGroup();
+        }
         try {
             List<MapRecord<String, Object, Object>> records = redisTemplate.opsForStream().read(
                     Consumer.from(CONSUMER_GROUP, CONSUMER_NAME),
                     StreamReadOptions.empty().count(50),
                     StreamOffset.create(STREAM_KEY, ReadOffset.lastConsumed()));
+            consumerGroupReady = true;
             if (records == null || records.isEmpty()) {
                 return;
             }
@@ -70,7 +65,19 @@ public class EnrollEventConsumer {
                 }
             }
         } catch (Exception ex) {
+            // Redis가 아직 안 떴거나 재시작으로 그룹이 사라졌을 수 있으므로 다음 주기에 그룹부터 다시 확인한다
+            consumerGroupReady = false;
             log.warn("봇 탐지 이벤트 폴링 실패(다음 주기에 재시도): {}", ex.getMessage());
+        }
+    }
+
+    /** 스트림이 없으면 함께 만든다. */
+    private void createConsumerGroup() {
+        try {
+            redisTemplate.opsForStream().createGroup(STREAM_KEY, ReadOffset.from("0"), CONSUMER_GROUP);
+        } catch (Exception ex) {
+            // 그룹이 이미 있거나(BUSYGROUP) Redis에 연결할 수 없는 경우. 후자라면 이어지는 읽기도 실패해 재시도된다.
+            log.debug("봇 탐지 컨슈머 그룹 생성 스킵: {}", ex.getMessage());
         }
     }
 
