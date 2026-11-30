@@ -17,6 +17,7 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.test.util.ReflectionTestUtils;
 
@@ -79,6 +80,29 @@ class AuthServiceTest {
 
         assertThatThrownBy(() -> authService.signup("student@enrollgate.com", "password123", "홍길동", "2024001"))
                 .isInstanceOf(DuplicateStudentNumberException.class);
+    }
+
+    @Test
+    void signup_reportsDuplicate_whenUniqueConstraintIsHitByConcurrentSignup() {
+        // 사전 확인 때는 없었지만, 저장하는 사이에 같은 이메일이 먼저 커밋된 상황
+        when(userRepository.existsByEmail(anyString())).thenReturn(false, true);
+        when(userRepository.existsByStudentNumber(anyString())).thenReturn(false);
+        when(passwordEncoder.encode(anyString())).thenReturn("encoded-hash");
+        when(userRepository.save(any(User.class))).thenThrow(new DataIntegrityViolationException("dup"));
+
+        assertThatThrownBy(() -> authService.signup("student@enrollgate.com", "password123", "홍길동", "2024001"))
+                .isInstanceOf(DuplicateEmailException.class);
+    }
+
+    @Test
+    void signup_rethrows_whenConstraintViolationIsNotADuplicate() {
+        when(userRepository.existsByEmail(anyString())).thenReturn(false);
+        when(userRepository.existsByStudentNumber(anyString())).thenReturn(false);
+        when(passwordEncoder.encode(anyString())).thenReturn("encoded-hash");
+        when(userRepository.save(any(User.class))).thenThrow(new DataIntegrityViolationException("too long"));
+
+        assertThatThrownBy(() -> authService.signup("student@enrollgate.com", "password123", "홍길동", "2024001"))
+                .isInstanceOf(DataIntegrityViolationException.class);
     }
 
     @Test
