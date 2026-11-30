@@ -134,13 +134,13 @@ Redis 왕복이라는 추가 네트워크 홉 자체가 순수 비용이 되어 
 
 - **Dockerfile** (`code/backend/app/Dockerfile`) — 멀티 스테이지 빌드: `eclipse-temurin:21-jdk-jammy`에서 `:app:bootJar`를 빌드하고, 최종 이미지는 `eclipse-temurin:21-jre-jammy`(JDK 아닌 JRE)에 jar 파일만 복사해 이미지 크기를 줄인다
 - **docker-compose 앱 서비스 추가** — 기존 `postgres`/`redis`에 healthcheck를 추가하고, `app`이 `depends_on: condition: service_healthy`로 두 인프라가 준비된 뒤에만 시작하도록 구성. 4단계의 선택적 강화 스코어러인 `ai-model`(Python FastAPI) 서비스도 함께 추가했으나 필수는 아님(꺼져 있으면 자동 휴리스틱 폴백)
-- **GitHub Actions** (`.github/workflows/ci.yml`, 저장소 루트) — `build-and-test` 잡이 JDK 21로 `./gradlew test`를 실행(H2 테스트에 더해 PostgreSQL·Redis 서비스 컨테이너로 실제 스키마·Lua·Streams까지 검증하도록 구성), 이어서 `docker-build` 잡이 앱/ai-model 두 이미지를 실제로 빌드해본다. **주의**: `.github/workflows/`는 반드시 저장소 루트에 있어야 GitHub Actions가 인식하므로 `code/backend`가 아닌 루트에 위치시켰다
+- **GitHub Actions** (`.github/workflows/ci.yml`, 저장소 루트) — `build-and-test` 잡이 JDK 21로 `./gradlew test`를 실행(H2 테스트에 더해 PostgreSQL·Redis 서비스 컨테이너로 실제 스키마·Lua·Streams까지 검증하며, 건너뛴 테스트가 있으면 실패), 이어서 `docker-build` 잡이 앱/ai-model 두 이미지를 실제로 빌드해본다. **주의**: `.github/workflows/`는 반드시 저장소 루트에 있어야 GitHub Actions가 인식하므로 `code/backend`가 아닌 루트에 위치시켰다
 - **AWS 배포는 범위 밖으로 확정** — 졸업 전 학습/포트폴리오 목적 프로젝트라 Dockerfile/CI 작성까지가 5단계의 실질적 완료 기준. 로컬에는 Docker가 설치되어 있지 않아(WSL2/Docker 미설치 결정 유지) `docker build` 자체의 로컬 검증은 불가능했지만, **실제 GitHub Actions push로 검증 완료**(2026-07-24) — `build-and-test`(당시 테스트 78개, Redis가 필요한 8개는 건너뜀) + `docker-build`(app/ai-model 이미지) 두 잡 모두 success
 - **버그 발견 및 수정 (3) — CI 전용 테스트 실패**: 로컬은 항상 Redis가 떠 있어 몰랐지만, Redis가 없는 GitHub Actions 러너에서 `EnrollEventPublisherTest` 4개가 `RedisConnectionFailureException`으로 실패했다. `@BeforeEach`의 `assumeTrue`가 Redis 연결 실패 시 테스트를 스킵시키지만, **JUnit5는 `@BeforeEach` assumption이 실패해도 `@AfterEach`는 여전히 실행한다**는 점 때문에 `tearDown()`이 무조건 Redis를 호출하다 스킵됐어야 할 테스트가 실패로 둔갑했다. `redisReachable` 플래그로 `tearDown()`도 가드해 해결 — 로컬 Redis를 일부러 내려 재현 후 재검증 완료
 
 ### 정합성 점검에서 발견해 고친 문제 (2026-11-30)
 
-완료로 표시한 뒤 전체를 다시 점검해 기존 테스트가 놓친 문제를 수정했다. 마지막 `redis-atomic` 항목은 코드 검토로 확인했고(실제 Redis 테스트는 CI에서 실행하도록 구성), 나머지는 수정 전 코드에서 재현했다.
+완료로 표시한 뒤 전체를 다시 점검해 기존 테스트가 놓친 문제를 수정했다. 마지막 `redis-atomic` 항목은 코드 검토로 확인했고, 나머지는 수정 전 코드에서 재현했다. 수정 후에는 CI에서 실제 PostgreSQL·Redis를 포함한 테스트 130개가 모두 통과했다(건너뜀 0).
 
 | 문제 | 원인 | 수정 |
 |---|---|---|
