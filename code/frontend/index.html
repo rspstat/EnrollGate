@@ -4,104 +4,213 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>EnrollGate</title>
+<meta name="description" content="정원만큼만, 공정하게 처리하는 수강신청">
+<meta name="theme-color" content="#ffffff">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23111114'/%3E%3Cpath d='M9 24V13a7 7 0 0 1 14 0v11M16 24V14' stroke='%23fff' stroke-width='2.6' fill='none' stroke-linecap='round'/%3E%3C/svg%3E">
+<script>
+  // 첫 화면이 그려지기 전에 테마를 정해 깜빡임을 막는다. 저장한 선택이 없으면 시스템 설정을 따른다.
+  (function () {
+    var saved = null;
+    try { saved = localStorage.getItem('enrollgate_theme'); } catch (e) { /* 저장소를 쓸 수 없는 환경 */ }
+    var theme = saved || (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+    document.documentElement.dataset.theme = theme;
+  })();
+</script>
+<link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css">
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
 
-<header>
-  <h1>EnrollGate</h1>
-  <div id="user-info" hidden>
-    <span id="user-label"></span>
-    <button id="logout-btn">로그아웃</button>
+<a class="skip-link" href="#main">본문으로 건너뛰기</a>
+
+<header class="topbar">
+  <div class="topbar-inner">
+    <span class="brand">
+      <svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true">
+        <rect width="32" height="32" rx="8"/>
+        <path d="M9 24V13a7 7 0 0 1 14 0v11M16 24V14"/>
+      </svg>
+      EnrollGate
+    </span>
+
+    <nav id="nav" class="nav" aria-label="주요 메뉴" hidden>
+      <button type="button" class="nav-item" data-view="courses" aria-current="page">수강신청</button>
+      <button type="button" class="nav-item" data-view="enrollments">내 신청내역</button>
+      <button type="button" class="nav-item" data-view="admin" id="nav-admin" hidden>관리자</button>
+    </nav>
+
+    <div class="topbar-actions">
+      <button type="button" id="theme-toggle" class="icon-btn">
+        <svg class="icon icon-moon" viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8Z"/>
+        </svg>
+        <svg class="icon icon-sun" viewBox="0 0 24 24" aria-hidden="true">
+          <circle cx="12" cy="12" r="4"/>
+          <path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>
+        </svg>
+      </button>
+      <div id="user-menu" class="user-menu" hidden>
+        <span id="user-label" class="user-label"></span>
+        <button type="button" id="logout-btn" class="btn btn-ghost">로그아웃</button>
+      </div>
+    </div>
   </div>
 </header>
 
-<section id="auth-section">
-  <div class="card">
-    <h2>회원가입</h2>
-    <form id="signup-form">
-      <input type="email" name="email" placeholder="이메일" required>
-      <input type="password" name="password" placeholder="비밀번호 (8자 이상)" required minlength="8">
-      <input type="text" name="name" placeholder="이름" required>
-      <input type="text" name="studentNumber" placeholder="학번" required>
-      <button type="submit">가입</button>
-    </form>
-  </div>
-  <div class="card">
-    <h2>로그인</h2>
-    <form id="login-form">
-      <input type="email" name="email" placeholder="이메일" required>
-      <input type="password" name="password" placeholder="비밀번호" required>
-      <button type="submit">로그인</button>
-    </form>
-    <p class="hint">관리자 권한은 회원가입만으로는 부여되지 않습니다. DB에서 <code>users.role</code>을 <code>ADMIN</code>으로 직접 바꾼 뒤 다시 로그인하세요.</p>
-  </div>
-</section>
+<main id="main" class="container">
 
-<section id="app-section" hidden>
-  <nav id="tabs">
-    <button class="tab-btn active" data-tab="courses-view">과목 목록</button>
-    <button class="tab-btn" data-tab="my-enrollments-view">내 신청내역</button>
-    <button class="tab-btn admin-only" data-tab="admin-view" hidden>관리자</button>
-  </nav>
-
-  <div id="courses-view" class="tab-panel">
-    <div class="toolbar">
-      <button id="refresh-courses">새로고침</button>
+  <!-- 로그인 전 -->
+  <section id="auth-view" class="auth" hidden>
+    <div class="hero">
+      <h1>정원만큼만,<br>공정하게.</h1>
+      <p>동시에 많은 사람이 몰려도 정원을 넘기지 않는 수강신청.<br>마감된 과목은 대기열에서 순서를 지켜 드립니다.</p>
+      <ul class="hero-points">
+        <li>실시간 대기 순번</li>
+        <li>차례가 오면 바로 알림</li>
+        <li>창을 닫아도 순번 유지</li>
+      </ul>
     </div>
-    <table>
-      <thead>
-        <tr>
-          <th>과목코드</th><th>이름</th><th>교수</th><th>학기</th>
-          <th>정원</th><th>신청인원</th><th>잔여</th><th>대기인원</th><th></th>
-        </tr>
-      </thead>
-      <tbody id="courses-body"></tbody>
-    </table>
-  </div>
 
-  <div id="my-enrollments-view" class="tab-panel" hidden>
-    <div class="toolbar">
-      <button id="refresh-enrollments">새로고침</button>
-    </div>
-    <table>
-      <thead>
-        <tr><th>과목코드</th><th>이름</th><th>상태</th><th>신청일시</th><th></th></tr>
-      </thead>
-      <tbody id="enrollments-body"></tbody>
-    </table>
-  </div>
+    <div class="card auth-card">
+      <div class="segmented" role="tablist" aria-label="계정">
+        <button type="button" role="tab" id="tab-login" aria-selected="true" aria-controls="login-form">로그인</button>
+        <button type="button" role="tab" id="tab-signup" aria-selected="false" aria-controls="signup-form">회원가입</button>
+      </div>
 
-  <div id="admin-view" class="tab-panel" hidden>
-    <div class="card">
-      <h2>과목 등록</h2>
-      <form id="create-course-form">
-        <input type="text" name="courseCode" placeholder="과목코드 (예: CS101)" required>
-        <input type="text" name="name" placeholder="과목명" required>
-        <input type="text" name="professorName" placeholder="교수명" required>
-        <input type="text" name="department" placeholder="학과" required>
-        <input type="number" name="credit" placeholder="학점" min="1" required>
-        <input type="number" name="capacity" placeholder="정원" min="1" required>
-        <input type="text" name="semester" placeholder="학기 (예: 2026-1)" required>
-        <label>신청 시작<input type="datetime-local" name="enrollmentStartAt" required></label>
-        <label>신청 종료<input type="datetime-local" name="enrollmentEndAt" required></label>
-        <button type="submit">등록</button>
+      <form id="login-form" class="stack" role="tabpanel" aria-labelledby="tab-login">
+        <label class="field">이메일
+          <input type="email" name="email" autocomplete="email" required>
+        </label>
+        <label class="field">비밀번호
+          <input type="password" name="password" autocomplete="current-password" required>
+        </label>
+        <button type="submit" class="btn btn-primary btn-block">로그인</button>
+        <p class="hint">관리자 권한은 DB에서 <code>users.role</code>을 <code>ADMIN</code>으로 바꾼 뒤 다시 로그인하면 적용됩니다.</p>
+      </form>
+
+      <form id="signup-form" class="stack" role="tabpanel" aria-labelledby="tab-signup" hidden>
+        <label class="field">이름
+          <input type="text" name="name" autocomplete="name" required>
+        </label>
+        <label class="field">학번
+          <input type="text" name="studentNumber" inputmode="numeric" required>
+        </label>
+        <label class="field">이메일
+          <input type="email" name="email" autocomplete="email" required>
+        </label>
+        <label class="field">비밀번호
+          <input type="password" name="password" autocomplete="new-password" minlength="8" required>
+          <span class="field-help">8자 이상</span>
+        </label>
+        <button type="submit" class="btn btn-primary btn-block">가입하기</button>
       </form>
     </div>
+  </section>
 
-    <div class="card">
-      <h2>봇 탐지 로그 <button id="refresh-bot-logs">새로고침</button></h2>
-      <table>
-        <thead>
-          <tr><th>사용자</th><th>과목</th><th>특징</th><th>점수</th><th>처리</th><th>시각</th></tr>
-        </thead>
-        <tbody id="bot-logs-body"></tbody>
-      </table>
+  <!-- 수강신청 -->
+  <section id="view-courses" class="view" hidden>
+    <div class="view-head">
+      <div>
+        <h1>수강신청</h1>
+        <p id="course-summary" class="muted">과목을 불러오는 중</p>
+      </div>
+      <button type="button" id="refresh-courses" class="btn btn-secondary">새로고침</button>
     </div>
-  </div>
-</section>
 
-<div id="toast" hidden></div>
+    <section id="queue-panel" class="queue-panel" aria-labelledby="queue-title" hidden>
+      <div class="queue-panel-head">
+        <h2 id="queue-title">내 대기열</h2>
+        <span id="queue-updated" class="muted small"></span>
+      </div>
+      <ul id="queue-list" class="queue-list"></ul>
+      <p class="muted small">창을 닫아도 순번은 유지됩니다. 차례가 오면 제한 시간(기본 60초) 안에 확정해야 하며, 지나면 다음 사람에게 넘어갑니다.</p>
+    </section>
+
+    <div class="filters">
+      <label class="search">
+        <span class="sr-only">과목 검색</span>
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input type="search" id="filter-query" placeholder="과목명, 과목코드, 교수 검색">
+      </label>
+      <label><span class="sr-only">학기</span><select id="filter-semester"></select></label>
+      <label><span class="sr-only">학과</span><select id="filter-department"></select></label>
+      <label class="check"><input type="checkbox" id="filter-open"> 잔여석 있는 과목만</label>
+    </div>
+
+    <ul id="course-list" class="list" aria-label="과목 목록"></ul>
+  </section>
+
+  <!-- 내 신청내역 -->
+  <section id="view-enrollments" class="view" hidden>
+    <div class="view-head">
+      <div>
+        <h1>내 신청내역</h1>
+        <p id="enrollment-summary" class="muted"></p>
+      </div>
+      <button type="button" id="refresh-enrollments" class="btn btn-secondary">새로고침</button>
+    </div>
+    <ul id="enrollment-list" class="list" aria-label="신청 내역"></ul>
+  </section>
+
+  <!-- 관리자 -->
+  <section id="view-admin" class="view" hidden>
+    <div class="view-head">
+      <div>
+        <h1>관리자</h1>
+        <p class="muted">과목을 등록하고 신청 패턴의 이상 여부를 확인합니다.</p>
+      </div>
+    </div>
+
+    <section class="card" aria-labelledby="create-title">
+      <h2 id="create-title">과목 등록</h2>
+      <form id="create-course-form" class="form-grid">
+        <label class="field">과목코드<input type="text" name="courseCode" placeholder="CSE401" required></label>
+        <label class="field field-wide">과목명<input type="text" name="name" placeholder="데이터베이스시스템" required></label>
+        <label class="field">교수<input type="text" name="professorName" required></label>
+        <label class="field">학과<input type="text" name="department" required></label>
+        <label class="field">학기<input type="text" name="semester" placeholder="2027-1" required></label>
+        <label class="field field-narrow">학점<input type="number" name="credit" min="1" value="3" required></label>
+        <label class="field field-narrow">정원<input type="number" name="capacity" min="1" value="40" required></label>
+        <label class="field">신청 시작<input type="datetime-local" name="enrollmentStartAt" required></label>
+        <label class="field">신청 종료<input type="datetime-local" name="enrollmentEndAt" required></label>
+        <div class="form-actions"><button type="submit" class="btn btn-primary">과목 등록</button></div>
+      </form>
+    </section>
+
+    <section class="card" aria-labelledby="logs-title">
+      <div class="card-head">
+        <div>
+          <h2 id="logs-title">봇 탐지 로그</h2>
+          <p id="log-summary" class="muted small"></p>
+        </div>
+        <button type="button" id="refresh-bot-logs" class="btn btn-secondary">새로고침</button>
+      </div>
+      <div class="table-wrap">
+        <table class="table">
+          <thead>
+            <tr><th>판정</th><th>점수</th><th>사용자</th><th>과목</th><th>신호</th><th>시각</th></tr>
+          </thead>
+          <tbody id="bot-logs-body"></tbody>
+        </table>
+      </div>
+    </section>
+  </section>
+</main>
+
+<div id="toasts" class="toasts" role="status" aria-live="polite"></div>
+<p id="announcer" class="sr-only" aria-live="assertive"></p>
+
+<dialog id="confirm-dialog" class="dialog" aria-labelledby="dialog-title">
+  <form method="dialog">
+    <h2 id="dialog-title"></h2>
+    <p id="dialog-message" class="muted"></p>
+    <div class="dialog-actions">
+      <button type="submit" value="cancel" class="btn btn-secondary">돌아가기</button>
+      <button type="submit" value="ok" id="dialog-ok" class="btn btn-danger"></button>
+    </div>
+  </form>
+</dialog>
 
 <script src="app.js"></script>
 </body>
